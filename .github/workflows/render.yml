@@ -21,7 +21,7 @@ jobs:
       - name: Render
         run: |
           START=$(date +%s)
-          node scripts/render.mjs "${{ inputs.timeline || 'timelines/instinct-ar.json' }}" "${{ inputs.ratio || '9x16' }}" out/video.mp4
+          node scripts/render.mjs --timeline "${{ inputs.timeline || 'timelines/instinct-ar.json' }}" --ratio "${{ inputs.ratio || '9x16' }}" --out out/video.mp4
           echo "render_seconds=$(( $(date +%s) - START ))" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        with: {name: video, path: out/video.mp4, retention-days: 14}
+        with: {name: video, path: out/video.mp4, retention-days: 14, if-no-files-found: error}
