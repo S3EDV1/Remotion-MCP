@@ -2,7 +2,7 @@
   "meta": {"title": "Instinct and Remotion MCP", "lang": "ar", "dir": "rtl", "fps": 30},
   "theme": {"bg1": "#0b1020", "bg2": "#1b2a55", "accent": "#5eead4", "text": "#ffffff", "muted": "#b6c2e2"},
   "scenes": [
-    {"id": "s1", "type": "title", "durationSec": 4, "kicker": "فيديو تجريبي", "text": "كيف ساعدني Instinct في بناء مشروع Remotion MCP"},
+    {"id": "s1", "type": "title", "durationSec": 4, "kicker": "فيديو تجريبي", "text": "كيف ساعدني Instinct في بناء مشروع Remotion MCP", "textByRatio": {"1:1": "Instinct وبناء مشروع Remotion MCP", "4:5": "Instinct وبناء مشروع Remotion MCP"}},
     {"id": "s2", "type": "text", "durationSec": 5, "kicker": "الفكرة", "text": "أداة تصنع فيديوهات من ملف JSON بسيط، وتُدار من ChatGPT"},
     {"id": "s3", "type": "bullets", "durationSec": 7, "kicker": "ماذا فعل Instinct", "items": ["بحث وتحقق من الأسعار والحدود", "مقارنة الاستضافة المجانية", "خطة المشروع ودليل الأسلوب"]},
     {"id": "s4", "type": "text", "durationSec": 5, "kicker": "النتيجة", "text": "مستودع عام على GitHub ورندر تلقائي، بدون دفع أي مبلغ"},

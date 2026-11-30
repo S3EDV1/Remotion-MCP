@@ -39,10 +39,10 @@ const SceneView: React.FC<{scene: Scene; tl: Timeline; t: Template}> = ({scene, 
             <div style={{fontSize: t.small, color: theme.accent, fontWeight: 700}}>{scene.kicker}</div>
           </Reveal>
         )}
-        {scene.text && (
+        {(scene.textByRatio?.[t.key] ?? scene.text) && (
           <Reveal delay={Math.round(0.15 * fps)}>
             <div style={{fontSize: scene.type === 'title' || scene.type === 'outro' ? t.title : t.body, fontWeight: scene.type === 'text' ? 700 : 900}}>
-              {scene.text}
+              {scene.textByRatio?.[t.key] ?? scene.text}
             </div>
           </Reveal>
         )}

@@ -4,6 +4,8 @@ export type Scene = {
   type: 'title' | 'text' | 'bullets' | 'outro';
   kicker?: string;
   text?: string;
+  /** Optional shorter text per ratio key, e.g. {"1:1": "..."} */
+  textByRatio?: Partial<Record<'9:16' | '16:9' | '1:1' | '4:5', string>>;
   items?: string[];
 };
 export type Timeline = {

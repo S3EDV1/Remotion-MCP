@@ -3,7 +3,6 @@ on:
   workflow_dispatch:
     inputs:
       timeline: {description: 'Timeline JSON path', default: 'timelines/instinct-ar.json'}
-      ratio: {description: 'Ratio id: 9x16, 16x9, 1x1, 4x5', default: '9x16'}
   push:
     branches: [main]
     paths: ['src/**', 'timelines/**', 'scripts/**', 'package.json', '.github/workflows/render.yml']
@@ -11,6 +10,10 @@ jobs:
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ratio: ['9x16', '16x9', '1x1', '4x5']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,7 +24,7 @@ jobs:
       - name: Render
         run: |
           START=$(date +%s)
-          node scripts/render.mjs --timeline "${{ inputs.timeline || 'timelines/instinct-ar.json' }}" --ratio "${{ inputs.ratio || '9x16' }}" --out out/video.mp4
-          echo "render_seconds=$(( $(date +%s) - START ))" >> "$GITHUB_STEP_SUMMARY"
+          node scripts/render.mjs --timeline "${{ inputs.timeline || 'timelines/instinct-ar.json' }}" --ratio "${{ matrix.ratio }}" --out out/video.mp4
+          echo "${{ matrix.ratio }} render_seconds=$(( $(date +%s) - START ))" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        with: {name: video, path: out/video.mp4, retention-days: 14, if-no-files-found: error}
+        with: {name: 'video-${{ matrix.ratio }}', path: out/video.mp4, retention-days: 14, if-no-files-found: error}
