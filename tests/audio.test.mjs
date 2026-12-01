@@ -179,8 +179,8 @@ test('the engine\'s own silence is trimmed, so the voice starts at the scene sta
     const prep = await prepareAudio({dir: out, timeline: fakeTl(), voices: FAKE_VOICES});
     const s = prep.audio.scenes[0];
     assert.equal(s.trimmedLeadSec, 0.58, 'the 0.6 s lead is cut back to the 20 ms pre-roll');
-    assert.equal(s.trimmedTailSec, 0.4, 'the 0.4 s tail is cut');
-    assert.ok(Math.abs(s.audioSec - 1.02) < 0.03, `the WAV is the speech now, got ${s.audioSec}s`);
+    assert.equal(s.trimmedTailSec, 0.35, 'the 0.4 s tail is cut back to the 50 ms kept after the speech');
+    assert.ok(Math.abs(s.audioSec - 1.07) < 0.03, `the WAV is the speech plus the 20 ms/50 ms margins, got ${s.audioSec}s`);
     assert.equal(s.finalSec, Math.round((s.audioSec + AUDIO_LIMITS.tailPadSec.default) * 1000) / 1000);
     const wav = readFileSync(join(out, 'public', 'audio', 's2.wav'));
     const {wavInfo} = await import('../core/piper.mjs');

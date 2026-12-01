@@ -14,7 +14,9 @@ export const AUDIO_KINDS = ['tts'];
 
 export const AUDIO_LIMITS = {
   text: 2000,
-  silence: {thresholdDb: -45, keepLeadSec: 0.02, keepTailSec: 0},
+  // 50 ms kept after the last loud sample so a soft final consonant is not clipped; tuned by ear
+  // later if the voice sounds cut off.
+  silence: {thresholdDb: -45, keepLeadSec: 0.02, keepTailSec: 0.05},
   speed: {min: 0.5, max: 2},
   tailPadSec: {min: 0, max: 5, default: 0.35},
   sceneSec: {min: 0.5, max: 60},
