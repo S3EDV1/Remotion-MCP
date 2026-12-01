@@ -7,7 +7,7 @@
     "render": "node scripts/render.mjs",
     "worker": "node scripts/worker.mjs",
     "task": "node scripts/task.mjs",
-    "test": "node --test tests/",
+    "test": "node --test tests/*.test.mjs",
     "editor": "node editor/server.mjs",
     "test:cloud": "node --test cloud/test/cloud.test.mjs"
   },
