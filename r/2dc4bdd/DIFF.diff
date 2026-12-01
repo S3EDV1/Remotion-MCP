@@ -1,0 +1,493 @@
+diff --git a/editor/public/app.css b/editor/public/app.css
+index 381e69d..d4d2583 100644
+--- a/editor/public/app.css
++++ b/editor/public/app.css
+@@ -7,6 +7,18 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
+ .latin{font-family:var(--mono)}
+ .spacer{flex:1}
+ 
++/* confirm dialog: flat scrim (no blur), bottom sheet on a phone, centred card above */
++.scrim{position:fixed;inset:0;z-index:70;background:var(--scrim)}
++.cdlg{position:fixed;z-index:71;inset-inline:0;inset-block-end:0;display:grid;gap:var(--size-2);padding:var(--size-3);background:var(--panel);border:1px solid var(--line);border-start-start-radius:20px;border-start-end-radius:20px;box-shadow:var(--shadow-card);max-block-size:80vh;overflow:auto}
++.cdlg h4{font-size:var(--font-size-2);font-weight:var(--font-weight-7)}
++.cdlg p{font-size:13px;line-height:1.7;color:var(--bone-2)}
++.cdrow{display:flex;gap:var(--size-2);margin-block-start:var(--size-2)}
++.cdrow .btn{flex:1;min-block-size:var(--tap)}
++.btn.danger-solid{background:var(--accent);color:var(--accent-ink)}
++.btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
++@media (min-width:600px){
++  .cdlg{inset:auto;inset-inline:0;inset-block-start:50%;margin-inline:auto;inline-size:min(92%,420px);transform:translateY(-50%);border-radius:var(--r-card)}
++}
+ /* shell: the "..." menu, its items, and the toast */
+ .top{position:relative}
+ .morebtn{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;font-size:15px;cursor:pointer}
+diff --git a/editor/public/app.js b/editor/public/app.js
+index 93945d7..5122098 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -99,6 +99,7 @@ const S = {
+   menu: false,
+   session: null,
+   mcp: null,
++  confirm: null,
+ };
+ 
+ window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; S.menu = false; render(); });
+@@ -201,6 +202,45 @@ async function doLogout() {
+   location.href = '/login.html';
+ }
+ 
++// ---------- confirm dialog ----------
++// One dialog for every destructive action: bottom sheet on a phone, centred card
++// on a wider screen, flat scrim (no blur), focus starts on Cancel, Esc cancels,
++// and Tab stays inside. Nothing destructive happens until the second button.
++function askConfirm({title, body, ok, danger = false, run}) {
++  S.confirm = {title, body, ok, danger, run};
++  render();
++  const c = document.querySelector('.cdlg [data-cd="cancel"]');
++  if (c) c.focus();
++}
++function closeConfirm() {
++  S.confirm = null;
++  render();
++}
++function confirmHtml() {
++  const c = S.confirm;
++  if (!c) return '';
++  return `
++  <div class="scrim" data-cd="cancel"></div>
++  <div class="cdlg" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
++    <h4 id="cdTitle">${esc(c.title)}</h4>
++    <p id="cdBody">${esc(c.body)}</p>
++    <div class="cdrow">
++      <button class="btn ghost" data-cd="cancel">${L('cf.cancel')}</button>
++      <button class="btn ${c.danger ? 'danger-solid' : ''}" data-cd="ok">${esc(c.ok)}</button>
++    </div>
++  </div>`;
++}
++function trapTab(e) {
++  const box = document.querySelector('.cdlg');
++  if (!box) return;
++  const items = [...box.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
++  if (!items.length) return;
++  const first = items[0];
++  const last = items[items.length - 1];
++  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
++  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
++}
++
+ // ---------- shell: top bar + bottom tabs ----------
+ function topBar() {
+   const w = S.worker;
+@@ -715,8 +755,9 @@ function render() {
+   const settingsRoute = S.route === '/settings' || S.route === '/setup';
+   const isEditor = S.route === '/editor';
+   const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : settingsRoute ? settingsPage() : isEditor ? editorPage() : homePage();
+-  $('#app').innerHTML = `<div class="app ${isEditor ? 'wide' : ''}">${topBar()}<main>${page}</main>${bottomTabs()}</div>`;
++  $('#app').innerHTML = `<div class="app ${isEditor ? 'wide' : ''}">${topBar()}<main>${page}</main>${bottomTabs()}</div>${confirmHtml()}`;
+   if ((S.route === '/settings' || S.route === '/setup') && cloudOn() && !S.setup) loadSetup();
++  if (S.confirm) { const c = document.querySelector('.cdlg [data-cd="cancel"]'); if (c) c.focus(); }
+   if (S.route === '/settings' || S.route === '/setup') {
+     paintTools();
+     if (!S.tools.data && !S.tools.err && S.mcp !== false) loadTools();
+@@ -726,6 +767,13 @@ function render() {
+ function mutate(fn) { fn(); S.dirty = true; render(); }
+ 
+ document.addEventListener('click', async (e) => {
++  const cd = e.target.closest('[data-cd]');
++  if (cd && S.confirm) {
++    const kind = cd.dataset.cd;
++    if (kind === 'cancel') { closeConfirm(); return; }
++    if (kind === 'ok') { const run = S.confirm.run; closeConfirm(); if (run) await run(); return; }
++  }
++  if (S.confirm) return; // the dialog is modal: nothing behind it reacts
+   if (e.target.closest('#more')) { S.menu = !S.menu; render(); return; }
+   if (S.menu && !e.target.closest('#appMenu')) { S.menu = false; render(); }
+   const cell = e.target.closest('[data-scene]');
+@@ -778,13 +826,20 @@ document.addEventListener('click', async (e) => {
+     return;
+   }
+   if (act === 'cloud-clear') {
+-    S.cloud = {url: '', password: ''};
+-    S.cloudDraft = {url: '', password: ''};
+-    saveCloud(S.cloud);
+-    S.setup = null; S.tasks = []; S.projects = []; S.health = null;
+-    await refreshState();
+-    S.msg = {kind: 'note', text: L('m.backLocal')};
+-    render(); return;
++    askConfirm({
++      title: L('cf.disconnect.t'), body: L('cf.disconnect.b', {url: S.cloud.url || '—'}),
++      ok: L('cf.disconnect.ok'), danger: true,
++      run: async () => {
++        S.cloud = {url: '', password: ''};
++        S.cloudDraft = {url: '', password: ''};
++        saveCloud(S.cloud);
++        S.setup = null; S.tasks = []; S.projects = []; S.health = null; S.mcp = null;
++        await refreshState();
++        S.msg = {kind: 'note', text: L('m.backLocal')};
++        render();
++      },
++    });
++    return;
+   }
+   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
+   if (act === 'tools-retry') { await loadTools(true); return; }
+@@ -794,14 +849,27 @@ document.addEventListener('click', async (e) => {
+     S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: L('m.sceneN', {n})});
+     S.sel = S.tl.scenes.length - 1;
+   });
+-  if (act === 'del-scene') mutate(() => { if (S.tl.scenes.length > 1) { S.tl.scenes.splice(S.sel, 1); S.sel = Math.max(0, S.sel - 1); } });
++  if (act === 'del-scene') {
++    if (S.tl.scenes.length <= 1) { S.msg = {kind: 'err', text: L('cf.lastScene')}; render(); return; }
++    askConfirm({
++      title: L('cf.scene.t'), body: L('cf.scene.b', {n: S.sel + 1}),
++      ok: L('cf.scene.ok'), danger: true,
++      run: () => mutate(() => { S.tl.scenes.splice(S.sel, 1); S.sel = Math.max(0, S.sel - 1); }),
++    });
++    return;
++  }
+   if (act === 'dup-scene') mutate(() => {
+     const c = JSON.parse(JSON.stringify(S.tl.scenes[S.sel]));
+     c.id = `s${Date.now().toString(36)}`;
+     S.tl.scenes.splice(S.sel + 1, 0, c); S.sel += 1;
+   });
+   if (act === 'dial') { S.scrub = Math.min(totalSec(), S.scrub + 1); const at = sceneAt(S.scrub); S.sel = at.i; render(); }
+-  if (act === 'new') { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: L('m.newEmpty')}; render(); }
++  if (act === 'new') {
++    const startNew = () => { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: L('m.newEmpty')}; render(); };
++    if (!S.dirty) { startNew(); return; }
++    askConfirm({title: L('cf.new.t'), body: L('cf.new.b'), ok: L('cf.new.ok'), danger: true, run: startNew});
++    return;
++  }
+   if (act === 'save') {
+     if (cloudOn()) {
+       const r = await saveProjectCloud();
+@@ -934,6 +1002,11 @@ document.addEventListener('input', (e) => {
+   else sc[f] = e.target.value;
+ });
+ document.addEventListener('keydown', (e) => {
++  if (S.confirm) {
++    if (e.key === 'Escape') { e.preventDefault(); closeConfirm(); return; }
++    if (e.key === 'Tab') trapTab(e);
++    return;
++  }
+   if (e.key === 'Escape' && S.menu) { S.menu = false; render(); }
+ });
+ // re-render text-heavy views without losing focus mid-typing
+diff --git a/editor/public/canvas/canvas.css b/editor/public/canvas/canvas.css
+index 989dd7d..6744179 100644
+--- a/editor/public/canvas/canvas.css
++++ b/editor/public/canvas/canvas.css
+@@ -152,6 +152,20 @@ html[dir="rtl"] .node>*{direction:rtl}
+ #edge.go{animation:edge var(--med) var(--ease-out-3)}
+ @keyframes edge{from{opacity:1}to{opacity:0}}
+ 
++/* ---------- confirm dialog ---------- */
++#cdlg{position:fixed;inset:0;z-index:80;display:none}
++#cdlg.open{display:block}
++#cdlg .scrim{position:absolute;inset:0;background:var(--scrim)}
++#cdlg .cdbox{position:absolute;inset-inline:0;inset-block-end:0;display:grid;gap:8px;padding:14px;background:var(--char);border:1px solid var(--line);border-start-start-radius:20px;border-start-end-radius:20px;box-shadow:var(--shadow-card)}
++#cdlg .cdbox b{font-size:16px;font-weight:700}
++#cdlg .cdbox p{font-size:13px;line-height:1.7;color:var(--bone-2)}
++#cdlg .row{display:flex;gap:8px}
++#cdlg .row .btn{flex:1;min-block-size:var(--tap)}
++#cdlg .btn.danger-solid{background:var(--accent);color:var(--accent-ink)}
++#cdlg .btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
++@media (min-width:600px){
++  #cdlg .cdbox{inset:auto;inset-inline:0;inset-block-start:50%;margin-inline:auto;inline-size:min(92%,420px);transform:translateY(-50%);border-radius:var(--r-card)}
++}
+ /* ---------- toast ---------- */
+ #toast{position:absolute;inset-inline-start:50%;inset-block-end:84px;transform:translateX(-50%) translateY(12px);z-index:12;max-inline-size:80%;padding:10px 16px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:13px;opacity:0;pointer-events:none;transition:opacity var(--fast) var(--ease-out-3),transform var(--fast) var(--ease-out-3)}
+ #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+diff --git a/editor/public/canvas/index.html b/editor/public/canvas/index.html
+index 8bc2f3c..23c52cf 100644
+--- a/editor/public/canvas/index.html
++++ b/editor/public/canvas/index.html
+@@ -20,6 +20,11 @@
+ <button id="savebtn" class="ghost" title="حفظ المشروع">حفظ</button>
+ <button id="go">ولّد</button>
+ </div>
++<div id="cdlg" class="ui" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
++<div class="scrim" id="cdScrim"></div>
++<div class="cdbox"><b id="cdTitle">—</b><p id="cdBody">—</p>
++<div class="row"><button class="btn g" id="cdCancel" type="button">إلغاء</button><button class="btn" id="cdOk" type="button">تأكيد</button></div></div>
++</div>
+ <div id="toast" class="ui"></div>
+ <div id="mcpsheet" class="ui">
+ <button class="sheeth" id="mcpdrag" aria-label="سحب"></button>
+@@ -378,6 +383,30 @@ $('#phone').onclick=()=>{B.classList.toggle('phone');syncMob();center(zoom)};
+ const MCP={state:null,token:null,openPath:null};
+ const lampEl=$('#mcplamp'),toastEl=$('#toast');
+ function setLamp(s){lampEl.className=s||''}
++// One confirm dialog for every destructive action here: bottom sheet on a phone,
++// centred card above it; Esc cancels, focus starts on Cancel, Tab stays inside.
++let cdRun=null,cdPrev=null;
++function askConfirm(o){
++  cdRun=o.run||null;cdPrev=document.activeElement;
++  $('#cdTitle').textContent=o.title;$('#cdBody').textContent=o.body||'';
++  $('#cdOk').textContent=o.ok||T('cf.ok','تأكيد');
++  $('#cdOk').classList.toggle('danger-solid',!!o.danger);
++  $('#cdlg').classList.add('open');
++  $('#cdCancel').focus();
++}
++function closeConfirm(){cdRun=null;$('#cdlg').classList.remove('open');if(cdPrev&&cdPrev.focus)cdPrev.focus()}
++$('#cdCancel').onclick=closeConfirm;$('#cdScrim').onclick=closeConfirm;
++$('#cdOk').onclick=async()=>{const r=cdRun;closeConfirm();if(r)await r()};
++document.addEventListener('keydown',e=>{
++  if(!$('#cdlg').classList.contains('open'))return;
++  if(e.key==='Escape'){e.preventDefault();closeConfirm();return}
++  if(e.key==='Tab'){
++    const items=[...$('#cdlg').querySelectorAll('button')].filter(b=>b.offsetParent!==null);
++    if(!items.length)return;const f=items[0],l=items[items.length-1];
++    if(e.shiftKey&&document.activeElement===f){e.preventDefault();l.focus()}
++    else if(!e.shiftKey&&document.activeElement===l){e.preventDefault();f.focus()}
++  }
++});
+ function showToast(t){toastEl.textContent=t;toastEl.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('show'),2600)}
+ let toastT=0;
+ // Any 401 from the server means the session is gone: one toast, then the login page.
+@@ -438,16 +467,16 @@ $('#inspX').onclick=()=>openInsp(false);
+ $('#mcpGen').onclick=async()=>{const r=await mcpPost('/api/mcp/token');
+   if(r.body&&r.body.ok){MCP.token=r.body.token;await loadMcp();mcpDone('التوكن اتولّد وظهر هنا مرة واحدة. انسخ الإعداد دلوقتي — بعد كده مش هيظهر تاني.',false);showToast('تم توليد التوكن')}
+   else mcpDone('مقدرتش أولّد توكن',true)};
+-$('#mcpRevoke').onclick=async()=>{const r=await mcpPost('/api/mcp/token/revoke');
+-  if(r.body&&r.body.ok){MCP.token=null;await loadMcp();mcpDone('التوكن اتلغى — أي عميل بيستخدمه اتقطع فورًا',false)}else mcpDone('مقدرتش ألغي التوكن',true)};
++$('#mcpRevoke').onclick=()=>askConfirm({title:T('cf.token.t','إلغاء التوكن؟'),body:T('cf.token.b','أي عميل بيستخدم التوكن ده هيتقطع فورًا.'),ok:T('cf.token.ok','ألغِ التوكن'),danger:true,run:async()=>{const r=await mcpPost('/api/mcp/token/revoke');
++  if(r.body&&r.body.ok){MCP.token=null;await loadMcp();mcpDone('التوكن اتلغى — أي عميل بيستخدمه اتقطع فورًا',false)}else mcpDone('مقدرتش ألغي التوكن',true)}});
+ $('#mcpOpenOn').onclick=async()=>{const r=await mcpPost('/api/mcp/open/enable',{});
+   if(r.body&&r.body.ok){MCP.openPath=r.body.path;await loadMcp();mcpDone('الوضع المفتوح اتفتح. الرابط ظاهر تحت مرة واحدة — أي حد يعرفه يقدر ينده الأدوات.',true);showToast('الوضع المفتوح اتفتح')}
+   else mcpDone('مقدرتش أفتح الوضع المفتوح',true)};
+ $('#mcpOpenOff').onclick=async()=>{const r=await mcpPost('/api/mcp/open/disable');
+   if(r.body&&r.body.ok){MCP.openPath=null;await loadMcp();mcpDone('الوضع المفتوح اتقفل فورًا',false)}else mcpDone('مقدرتش أقفل الوضع المفتوح',true)};
+-$('#mcpRotate').onclick=async()=>{const r=await mcpPost('/api/mcp/open/rotate');
++$('#mcpRotate').onclick=()=>askConfirm({title:T('cf.rotate.t','تغيير مسار الوضع المفتوح؟'),body:T('cf.rotate.b','المسار القديم هيبطل شغال فورًا.'),ok:T('cf.rotate.ok','غيّر المسار'),danger:true,run:async()=>{const r=await mcpPost('/api/mcp/open/rotate');
+   if(r.body&&r.body.ok){MCP.openPath=r.body.path;await loadMcp();mcpDone('المسار اتغيّر. القديم بطل شغال.',false);showToast('تم تغيير المسار')}
+-  else mcpDone('غيّر المسار بيحتاج الوضع المفتوح يبقى مفتوح',true)};
++  else mcpDone('غيّر المسار بيحتاج الوضع المفتوح يبقى مفتوح',true)}});
+ $('#mcpcopy').onclick=async()=>{const c=$('#mcpcfg'),t=c.value;let ok=false;
+ try{await navigator.clipboard.writeText(t);ok=true}catch(_){ok=false}
+ fitCfg();
+@@ -478,8 +507,8 @@ $('#viewerNew').onclick=async()=>{
+   if(r.body&&r.body.ok){VIEW.url=r.body.url;await loadViewer();mcpDone('الرابط اتولّد وظهر هنا مرة واحدة. اللي معاه الرابط يقدر يشوف المشروع والفيديو بس، ومش يقدر يعدّل حاجة.',false);showToast('تم توليد رابط المشاهدة')}
+   else mcpDone('مقدرتش أولّد رابط مشاهدة',true);
+ };
+-$('#viewerRevoke').onclick=async()=>{const r=await mcpPost('/api/viewer/revoke');
+-  if(r.body&&r.body.ok){VIEW.url=null;await loadViewer();mcpDone('رابط المشاهدة اتلغى — أي حد فاتحه دلوقتي هيخرج',false)}else mcpDone('مقدرتش ألغي الرابط',true)};
++$('#viewerRevoke').onclick=()=>askConfirm({title:T('cf.viewer.t','إلغاء رابط المشاهدة؟'),body:T('cf.viewer.b','أي حد فاتح الرابط دلوقتي هيخرج.'),ok:T('cf.viewer.ok','ألغِ الرابط'),danger:true,run:async()=>{const r=await mcpPost('/api/viewer/revoke');
++  if(r.body&&r.body.ok){VIEW.url=null;await loadViewer();mcpDone('رابط المشاهدة اتلغى — أي حد فاتحه دلوقتي هيخرج',false)}else mcpDone('مقدرتش ألغي الرابط',true)}});
+ loadViewer();
+ loadMcp();
+ $('#go').onclick=()=>run();
+diff --git a/editor/public/i18n.js b/editor/public/i18n.js
+index c91d15d..c0e268e 100644
+--- a/editor/public/i18n.js
++++ b/editor/public/i18n.js
+@@ -230,6 +230,28 @@ export const STRINGS = {
+     'm.taskFail': 'المهمة فشلت: {code}',
+     'm.bullet': 'نقطة',
+     'menu.more': 'المزيد',
++    'cf.cancel': 'إلغاء',
++    'cf.ok': 'تأكيد',
++    'cf.delete': 'احذف',
++    'cf.scene.t': 'حذف المشهد؟',
++    'cf.scene.b': 'المشهد {n} هيتشال من المشروع. مش هينفع ترجّعه.',
++    'cf.scene.ok': 'احذف المشهد',
++    'cf.lastScene': 'مش هينفع تحذف آخر مشهد. المشروع لازم يفضل فيه مشهد واحد على الأقل.',
++    'cf.new.t': 'مشروع جديد؟',
++    'cf.new.b': 'فيه تعديلات مش محفوظة. لو بدأت مشروع جديد، التعديلات دي هتضيع.',
++    'cf.new.ok': 'ابدأ جديد',
++    'cf.disconnect.t': 'تفصل عن السحابة؟',
++    'cf.disconnect.b': 'هترجع للسيرفر المحلي على الجهاز. الإعدادات المحفوظة على {url} مش هتتمسح.',
++    'cf.disconnect.ok': 'افصل',
++    'cf.token.t': 'إلغاء التوكن؟',
++    'cf.token.b': 'أي عميل بيستخدم التوكن ده هيتقطع فورًا. مش هينفع ترجّعه، لازم تولّد واحد جديد.',
++    'cf.token.ok': 'ألغِ التوكن',
++    'cf.viewer.t': 'إلغاء رابط المشاهدة؟',
++    'cf.viewer.b': 'أي حد فاتح الرابط دلوقتي هيخرج. مش هينفع ترجّعه.',
++    'cf.viewer.ok': 'ألغِ الرابط',
++    'cf.rotate.t': 'تغيير مسار الوضع المفتوح؟',
++    'cf.rotate.b': 'المسار القديم هيبطل شغال فورًا. أي عميل بيستخدمه هيتقطع.',
++    'cf.rotate.ok': 'غيّر المسار',
+     'menu.logout': 'تسجيل الخروج',
+     'm.session': 'انتهت الجلسة. سجّل الدخول تاني.',
+     'settings.logout.note': 'بيقطع الجلسة على الجهاز ده. المشاريع والملفات مش بتتمسح.',
+@@ -495,6 +517,28 @@ export const STRINGS = {
+     'm.taskFail': 'The task failed: {code}',
+     'm.bullet': 'Point',
+     'menu.more': 'More',
++    'cf.cancel': 'Cancel',
++    'cf.ok': 'Confirm',
++    'cf.delete': 'Delete',
++    'cf.scene.t': 'Delete this scene?',
++    'cf.scene.b': 'Scene {n} is removed from the project. There is no undo.',
++    'cf.scene.ok': 'Delete scene',
++    'cf.lastScene': 'The last scene cannot be deleted. A project keeps at least one scene.',
++    'cf.new.t': 'Start a new project?',
++    'cf.new.b': 'There are unsaved changes. Starting a new project throws them away.',
++    'cf.new.ok': 'Start new',
++    'cf.disconnect.t': 'Disconnect from the cloud?',
++    'cf.disconnect.b': 'You go back to the local server on this machine. Nothing stored on {url} is deleted.',
++    'cf.disconnect.ok': 'Disconnect',
++    'cf.token.t': 'Revoke the token?',
++    'cf.token.b': 'Every client using this token is cut off immediately. It cannot be restored; generate a new one.',
++    'cf.token.ok': 'Revoke token',
++    'cf.viewer.t': 'Revoke the viewer link?',
++    'cf.viewer.b': 'Anyone with the link open right now is cut off. It cannot be restored.',
++    'cf.viewer.ok': 'Revoke link',
++    'cf.rotate.t': 'Change the open-mode path?',
++    'cf.rotate.b': 'The old path stops working immediately. Any client using it is cut off.',
++    'cf.rotate.ok': 'Change path',
+     'menu.logout': 'Sign out',
+     'm.session': 'Your session ended. Sign in again.',
+     'settings.logout.note': 'Ends the session on this device. Projects and files stay.',
+diff --git a/tests/confirm.test.mjs b/tests/confirm.test.mjs
+new file mode 100644
+index 0000000..98d261f
+--- /dev/null
++++ b/tests/confirm.test.mjs
+@@ -0,0 +1,145 @@
++// A5: one confirm dialog for destructive actions, checked in a real browser.
++// What it proves: the dialog is a real modal (role, focus on Cancel, Esc cancels,
++// Tab stays inside, the scrim cancels), nothing destructive happens before the
++// second button, and it is a bottom sheet on a phone and a centred card above.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {spawn} from 'node:child_process';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++const PORT = 4396;
++const BASE = `http://127.0.0.1:${PORT}`;
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++
++test('confirm dialogs: modal, focus on Cancel, Esc cancels, confirm acts', {timeout: 180000}, async () => {
++  const dir = mkdtempSync(join(tmpdir(), 'rmcp-confirm-'));
++  const srv = spawn(process.execPath, ['editor/server.mjs'], {env: {...process.env, PORT: String(PORT), AUTH_MODE: 'open', RMCP_DATA_DIR: dir}, stdio: 'ignore'});
++  let browser;
++  try {
++    for (let i = 0; i < 40; i++) { try { await fetch(`${BASE}/api/state`); break; } catch { await sleep(250); } }
++    const {ensureBrowser, openBrowser} = await import('@remotion/renderer');
++    await ensureBrowser();
++    browser = await openBrowser('chrome', {chromiumOptions: {}});
++    const page = await browser.newPage({context: () => null, logLevel: 'error', indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => {}});
++
++    // ---- the app shell at 390
++    await page.setViewport({width: 390, height: 820, deviceScaleFactor: 1});
++    await page.goto({url: `${BASE}/#/editor`, timeout: 30000});
++    await page.evaluate(() => { location.hash = '#/editor'; });
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('[data-act="del-scene"]')))) break; await sleep(250); }
++    const scenes0 = await page.evaluate(() => document.querySelectorAll('.frame-cell').length);
++    assert.ok(scenes0 > 1, `the editor starts with ${scenes0} scenes`);
++
++    const opened = await page.evaluate(() => {
++      document.querySelector('[data-act="del-scene"]').click();
++      const d = document.querySelector('.cdlg');
++      const r = d.getBoundingClientRect();
++      return {
++        has: Boolean(d), role: d.getAttribute('role'), modal: d.getAttribute('aria-modal'),
++        focus: document.activeElement?.dataset?.cd || document.activeElement?.id || '',
++        top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height),
++        inner: innerHeight, scrim: Boolean(document.querySelector('.scrim')),
++        okH: Math.round(d.querySelector('[data-cd="ok"]').getBoundingClientRect().height),
++        cancelH: Math.round(d.querySelector('[data-cd="cancel"]').getBoundingClientRect().height),
++      };
++    });
++    assert.ok(opened.has, 'the dialog opened');
++    assert.equal(opened.role, 'dialog');
++    assert.equal(opened.modal, 'true', 'the dialog says it is modal');
++    assert.equal(opened.focus, 'cancel', 'focus starts on Cancel');
++    assert.ok(opened.scrim, 'there is a scrim behind it');
++    assert.ok(opened.top > opened.inner / 2, `at 390 the dialog is a bottom sheet (top ${opened.top} of ${opened.inner})`);
++    assert.ok(opened.okH >= 44 && opened.cancelH >= 44, 'both buttons are 44px');
++
++    // Tab stays inside
++    const trapped = await page.evaluate(() => {
++      const d = document.querySelector('.cdlg');
++      d.querySelector('[data-cd="cancel"]').focus();
++      return document.activeElement.dataset.cd;
++    });
++    assert.equal(trapped, 'cancel');
++    await page.evaluate(() => document.querySelector('.cdlg [data-cd="ok"]').focus());
++    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Tab', bubbles: true})));
++    assert.equal(await page.evaluate(() => document.activeElement.dataset.cd), 'cancel', 'Tab from the last button wraps to the first');
++
++    // Esc cancels and nothing is deleted
++    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})));
++    await sleep(150);
++    assert.equal(await page.evaluate(() => Boolean(document.querySelector('.cdlg'))), false, 'Esc closes the dialog');
++    assert.equal(await page.evaluate(() => document.querySelectorAll('.frame-cell').length), scenes0, 'Esc deleted nothing');
++
++    // the scrim cancels too
++    await page.evaluate(() => document.querySelector('[data-act="del-scene"]').click());
++    await sleep(150);
++    await page.evaluate(() => document.querySelector('.scrim').click());
++    await sleep(150);
++    assert.equal(await page.evaluate(() => Boolean(document.querySelector('.cdlg'))), false, 'the scrim closes the dialog');
++    assert.equal(await page.evaluate(() => document.querySelectorAll('.frame-cell').length), scenes0, 'the scrim deleted nothing');
++
++    // confirm deletes
++    await page.evaluate(() => document.querySelector('[data-act="del-scene"]').click());
++    await sleep(150);
++    await page.evaluate(() => document.querySelector('.cdlg [data-cd="ok"]').click());
++    await sleep(300);
++    assert.equal(await page.evaluate(() => document.querySelectorAll('.frame-cell').length), scenes0 - 1, 'confirm deletes one scene');
++
++    // ---- the same dialog is a centred card on a wide screen
++    await page.setViewport({width: 1280, height: 900, deviceScaleFactor: 1});
++    await page.evaluate(() => { location.hash = '#/editor'; document.querySelector('[data-act="del-scene"]').click(); });
++    await sleep(300);
++    const wide = await page.evaluate(() => {
++      const d = document.querySelector('.cdlg');
++      if (!d) return null;
++      const r = d.getBoundingClientRect();
++      return {top: Math.round(r.top), bottom: Math.round(r.bottom), w: Math.round(r.width), inner: innerHeight};
++    });
++    assert.ok(wide, 'the dialog opened at 1280');
++    assert.ok(wide.top > 0 && wide.bottom < wide.inner, 'the card is fully inside the viewport');
++    assert.ok(wide.top < wide.inner / 2 && wide.bottom > wide.inner / 2, 'the card is centred vertically');
++    assert.ok(wide.w <= 440, `the card is a card, not a full-width bar (${wide.w}px)`);
++    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})));
++
++    // ---- the canvas page: revoking a token asks first
++    await page.setViewport({width: 390, height: 820, deviceScaleFactor: 1});
++    await page.goto({url: `${BASE}/canvas/`, timeout: 30000});
++    await sleep(2000);
++    await page.evaluate(() => document.querySelector('#morebtn').click());
++    await sleep(800);
++    await page.evaluate(() => document.querySelector('#mcpGen').click());
++    for (let i = 0; i < 40; i++) {
++      const st = await page.evaluate(async () => (await (await fetch('/api/mcp')).json()).token.state);
++      if (st === 'active') break;
++      await sleep(250);
++    }
++    assert.equal(await page.evaluate(async () => (await (await fetch('/api/mcp')).json()).token.state), 'active', 'a token exists before the revoke');
++
++    await page.evaluate(() => document.querySelector('#mcpRevoke').click());
++    await sleep(300);
++    const cdlg = await page.evaluate(() => {
++      const d = document.querySelector('#cdlg');
++      const r = d.querySelector('.cdbox').getBoundingClientRect();
++      return {open: d.classList.contains('open'), top: Math.round(r.top), inner: innerHeight, focus: document.activeElement.id};
++    });
++    assert.ok(cdlg.open, 'the canvas dialog opened');
++    assert.equal(cdlg.focus, 'cdCancel', 'canvas: focus starts on Cancel');
++    assert.ok(cdlg.top > cdlg.inner / 2, 'canvas: bottom sheet on a phone');
++    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})));
++    await sleep(400);
++    assert.equal(await page.evaluate(async () => (await (await fetch('/api/mcp')).json()).token.state), 'active', 'Esc did not revoke the token');
++
++    await page.evaluate(() => document.querySelector('#mcpRevoke').click());
++    await sleep(250);
++    await page.evaluate(() => document.querySelector('#cdOk').click());
++    for (let i = 0; i < 40; i++) {
++      const st = await page.evaluate(async () => (await (await fetch('/api/mcp')).json()).token.state);
++      if (st === 'revoked') break;
++      await sleep(250);
++    }
++    assert.equal(await page.evaluate(async () => (await (await fetch('/api/mcp')).json()).token.state), 'revoked', 'confirm revoked the token');
++  } finally {
++    try { await browser?.close({silent: true}); } catch {}
++    srv.kill();
++  }
++});
