@@ -118,7 +118,9 @@ const server = createServer(async (req, res) => {
     }
     // static
     const rel = path === '/' ? 'index.html' : path.slice(1);
-    const file = resolve(PUBLIC, rel);
+    let file = resolve(PUBLIC, rel);
+    // directories serve their index.html, so a page can live in its own folder
+    if (file.startsWith(PUBLIC) && existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
     if (!file.startsWith(PUBLIC) || !existsSync(file)) return send(res, 404, 'not found', 'text/plain');
     return send(res, 200, readFileSync(file), MIME[extname(file)] || 'application/octet-stream');
   } catch (e) {
