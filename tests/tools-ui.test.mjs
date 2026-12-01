@@ -35,6 +35,8 @@ test('settings tool list: server-driven, no clipping at 390 and 360, every contr
         if (ready) break;
         await new Promise((r) => setTimeout(r, 250));
       }
+      // wait for any entry animation to settle, or a scaled plate measures 43.5px instead of 44
+      await page.evaluate(async () => { await new Promise((q) => { const t = setInterval(() => { if (document.getAnimations().every((a) => a.playState !== 'running')) { clearInterval(t); q(); } }, 50); setTimeout(() => { clearInterval(t); q(); }, 3000); }); });
       const r = await page.evaluate(() => {
         const box = (el) => { const q = el.getBoundingClientRect(); return {l: q.left, r: q.right, h: q.height, w: q.width}; };
         const cards = [...document.querySelectorAll('#toolList .tcard')];

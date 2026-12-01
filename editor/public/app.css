@@ -160,7 +160,7 @@ input[type=range]{inline-size:100%;accent-color:var(--tab);min-block-size:var(--
 .toolsplate{gap:var(--size-3)}
 .tsearch input{inline-size:100%;min-block-size:var(--tap);background:var(--ink);border:1px solid var(--line);border-radius:var(--r-ctl);padding:0 12px;color:var(--bone);font-size:14px}
 .tchips{display:flex;gap:var(--size-2);overflow-x:auto;padding-block-end:2px}
-.tchipbtn{flex:none;min-block-size:var(--tap);padding:0 var(--size-3);border:1px solid var(--line);border-radius:var(--r-pill);background:transparent;color:var(--bone-2);font-size:12px;font-weight:600;cursor:pointer}
+.tchipbtn{flex:none;block-size:var(--tap);min-block-size:var(--tap);padding:0 var(--size-3);border:1px solid var(--line);border-radius:var(--r-pill);background:transparent;color:var(--bone-2);font-size:12px;font-weight:600;cursor:pointer}
 .tchipbtn.on{background:var(--tab);color:var(--tab-ink);border-color:var(--tab);font-weight:700}
 .tlist{display:grid;gap:var(--size-3)}
 .tgroup{display:grid;gap:var(--size-2)}
