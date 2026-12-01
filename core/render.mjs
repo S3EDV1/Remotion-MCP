@@ -1,0 +1,80 @@
+// Runs one render for one task, inside that task's own folder.
+// Nothing here writes a shared path: props, log and output all live under data/tasks/<id>/.
+import {spawn} from 'node:child_process';
+import {createWriteStream, existsSync, statSync} from 'node:fs';
+import {join} from 'node:path';
+import {ROOT, taskDir, updateTask} from './store.mjs';
+
+const PROGRESS = /Rendered\s+(\d+)\/(\d+)/;
+
+export function compositionId(ratio) {
+  return `Main-${ratio}`;
+}
+
+// Render a task that is already marked running. Resolves with the final task record.
+export function renderTask(task, {onProgress} = {}) {
+  const dir = taskDir(task.id);
+  const propsPath = join(dir, 'props.json');
+  const outPath = task.outputPath;
+  const log = createWriteStream(task.logPath, {flags: 'a'});
+  const args = [
+    'remotion', 'render', 'src/index.ts', compositionId(task.ratio), outPath,
+    `--props=${propsPath}`, '--codec=h264', '--overwrite',
+  ];
+  const startedAt = Date.now();
+  log.write(`\n$ npx ${args.join(' ')}\n`);
+
+  return new Promise((resolve) => {
+    const child = spawn('npx', args, {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe']});
+    let lastWrite = 0;
+    let lastError = '';
+    const handle = (chunk, isErr) => {
+      const s = chunk.toString();
+      log.write(s);
+      if (isErr) lastError = (lastError + s).slice(-2000);
+      let m;
+      const re = new RegExp(PROGRESS.source, 'g');
+      while ((m = re.exec(s))) {
+        const done = Number(m[1]);
+        const total = Number(m[2]) || task.framesTotal || 0;
+        const progress = total ? Math.min(99, Math.round((done / total) * 100)) : 0;
+        const now = Date.now();
+        if (now - lastWrite > 700) {
+          lastWrite = now;
+          updateTask(task.id, {progress, framesDone: done, framesTotal: total, heartbeat: new Date().toISOString()});
+          onProgress?.({progress, framesDone: done, framesTotal: total});
+        }
+      }
+    };
+    child.stdout.on('data', (c) => handle(c, false));
+    child.stderr.on('data', (c) => handle(c, true));
+
+    child.on('close', (code, signal) => {
+      log.end();
+      const renderSeconds = Math.round((Date.now() - startedAt) / 1000);
+      const ok = code === 0 && existsSync(outPath) && statSync(outPath).size > 0;
+      if (ok) {
+        const final = updateTask(task.id, {
+          state: 'done', progress: 100, finishedAt: new Date().toISOString(), renderSeconds,
+          bytes: statSync(outPath).size, error: null,
+        });
+        resolve(final);
+      } else {
+        const tail = lastError.trim().split('\n').slice(-6).join('\n') || `remotion exited with code ${code} signal ${signal}`;
+        const final = updateTask(task.id, {
+          state: 'failed', finishedAt: new Date().toISOString(), renderSeconds,
+          error: {code: 'RENDER_FAILED', message: tail, exitCode: code, signal},
+        });
+        resolve(final);
+      }
+    });
+
+    child.on('error', (e) => {
+      log.end();
+      resolve(updateTask(task.id, {
+        state: 'failed', finishedAt: new Date().toISOString(),
+        error: {code: 'RENDER_SPAWN_FAILED', message: String(e?.message || e)},
+      }));
+    });
+  });
+}

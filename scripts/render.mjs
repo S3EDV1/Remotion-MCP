@@ -1,9 +1,13 @@
 #!/usr/bin/env node
+// One-shot render (the old entry point, now task-scoped).
 // Usage: node scripts/render.mjs --timeline timelines/instinct-ar.json --ratio 9x16 --out out/video.mp4 [--json]
-// Prints one JSON object on stdout when --json is set (progress goes to stderr).
-import {spawnSync} from 'node:child_process';
-import {mkdirSync, readFileSync, writeFileSync, statSync} from 'node:fs';
-import {validateTimeline, RATIOS} from './lib.mjs';
+// Each run gets its own folder under data/tasks/<id>/; --out only copies the finished file.
+import {copyFileSync, mkdirSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {createTask} from '../core/store.mjs';
+import {validateTimeline, formatProblems, RATIOS} from '../core/validate.mjs';
+import {renderTask} from '../core/render.mjs';
+import {readFileSync} from 'node:fs';
 
 const a = {timeline: 'timelines/instinct-ar.json', ratio: '9x16', out: null, json: false};
 const argv = process.argv.slice(2);
@@ -12,23 +16,24 @@ for (let i = 0; i < argv.length; i++) {
   if (k === '--json') a.json = true;
   else if (k.startsWith('--')) a[k.slice(2)] = argv[++i];
 }
-a.out ||= `out/video-${a.ratio}.mp4`;
 const fail = (error) => {
-  (a.json ? console.log : console.error)(a.json ? JSON.stringify({ok: false, error}) : `Error: ${error}`);
+  (a.json ? console.log : console.error)(a.json ? JSON.stringify({ok: false, error}) : `Error: ${error.message}`);
   process.exit(1);
 };
-if (!RATIOS.includes(a.ratio)) fail(`ratio must be one of ${RATIOS.join(', ')}`);
-let tl;
-try { tl = JSON.parse(readFileSync(a.timeline, 'utf8')); } catch (e) { fail(`cannot read timeline: ${e.message}`); }
-const problems = validateTimeline(tl);
-if (problems.length) fail(`invalid timeline: ${problems.join('; ')}`);
+if (!RATIOS.includes(a.ratio)) fail({code: 'RATIO_INVALID', message: `ratio must be one of ${RATIOS.join(', ')}`});
 
-mkdirSync('out', {recursive: true});
-writeFileSync('out/props.json', JSON.stringify({timeline: tl}));
-const t0 = Date.now();
-const r = spawnSync('npx', ['remotion', 'render', 'src/index.ts', `Main-${a.ratio}`, a.out, '--props=out/props.json', '--codec=h264'],
-  {stdio: ['ignore', a.json ? 2 : 1, 2]});
-if (r.status !== 0) fail(`remotion exited with ${r.status}`);
+let tl;
+try { tl = JSON.parse(readFileSync(a.timeline, 'utf8')); } catch (e) { fail({code: 'PROJECT_NOT_JSON', message: `cannot read ${a.timeline}: ${e.message}`}); }
+const res = validateTimeline(tl);
+if (!res.ok) fail({code: 'TIMELINE_INVALID', message: formatProblems(res.problems.filter((p) => p.severity === 'error')), problems: res.problems});
+
+const task = createTask({projectName: tl?.meta?.title, timeline: tl, ratio: a.ratio});
+const final = await renderTask(task);
+if (final.state !== 'done') fail(final.error || {code: 'RENDER_FAILED', message: 'render failed'});
+if (a.out) {
+  mkdirSync(dirname(a.out), {recursive: true});
+  copyFileSync(final.outputPath, a.out);
+}
 const seconds = tl.scenes.reduce((s, x) => s + x.durationSec, 0);
-const res = {ok: true, out: a.out, ratio: a.ratio, bytes: statSync(a.out).size, videoSeconds: seconds, renderSeconds: Math.round((Date.now() - t0) / 1000)};
-console.log(a.json ? JSON.stringify(res) : `Done: ${res.out} (${res.videoSeconds}s video, ${res.renderSeconds}s render)`);
+const result = {ok: true, taskId: final.id, out: a.out || final.outputPath, ratio: a.ratio, bytes: final.bytes, videoSeconds: seconds, renderSeconds: final.renderSeconds};
+console.log(a.json ? JSON.stringify(result) : `Done: ${result.out} (${result.videoSeconds}s video, ${result.renderSeconds}s render)`);

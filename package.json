@@ -1,10 +1,13 @@
 {
   "name": "remotion-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "studio": "remotion studio",
-    "render": "node scripts/render.mjs"
+    "render": "node scripts/render.mjs",
+    "worker": "node scripts/worker.mjs",
+    "task": "node scripts/task.mjs",
+    "test": "node --test tests/foundation.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

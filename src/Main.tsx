@@ -19,11 +19,14 @@ const Reveal: React.FC<{delay: number; children: React.ReactNode}> = ({delay, ch
   );
 };
 
-const SceneView: React.FC<{scene: Scene; tl: Timeline; t: Template}> = ({scene, tl, t}) => {
+// The fade belongs to the scene, not to the whole video: the scene's own frame count
+// is passed in, because useVideoConfig() inside a Sequence still reports the composition.
+const SceneView: React.FC<{scene: Scene; tl: Timeline; t: Template; frames: number}> = ({scene, tl, t, frames}) => {
   const {theme} = tl;
   const frame = useCurrentFrame();
-  const {fps, durationInFrames} = useVideoConfig();
-  const fadeOut = interpolate(frame, [durationInFrames - 8, durationInFrames], [1, 0], {extrapolateLeft: 'clamp'});
+  const {fps} = useVideoConfig();
+  const fadeLen = Math.max(2, Math.min(8, Math.round(frames * 0.25)));
+  const fadeOut = interpolate(frame, [frames - fadeLen, frames], [1, 0], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
   const base: React.CSSProperties = {
     direction: tl.meta.dir, textAlign: 'center', fontFamily: FONT, color: theme.text,
     lineHeight: 1.45, fontKerning: 'normal', letterSpacing: 0, wordSpacing: 0,
@@ -70,7 +73,7 @@ export const Main: React.FC<Props & {template: Template}> = ({timeline, template
         const dur = Math.round(sc.durationSec * fps);
         const el = (
           <Sequence key={sc.id} from={from} durationInFrames={dur}>
-            <SceneView scene={sc} tl={timeline} t={template} />
+            <SceneView scene={sc} tl={timeline} t={template} frames={dur} />
           </Sequence>
         );
         from += dur;
