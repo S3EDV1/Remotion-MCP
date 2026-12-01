@@ -19,6 +19,12 @@ const call = (env, path, {method = 'GET', body, cookie, headers = {}, raw} = {})
 const login = async () => undefined; // no accounts: kept so tests read the same
 const TL = (() => { const t = JSON.parse(readFileSync(new URL('../../timelines/instinct-ar.json', import.meta.url), 'utf8')); t.scenes = t.scenes.slice(0, 2); t.scenes[0].text = 'مرحبا'; return t; })();
 const sha256 = async (buf) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
+// a probe that matches the two-scene TL below at the ratio the run used (9x16 by default)
+const probeFor = (tl = TL, ratio = '9x16') => {
+  const seconds = (tl.scenes || []).reduce((a, x) => a + (Number(x.durationSec) || 0), 0);
+  const dims = {'9x16': [1080, 1920], '16x9': [1920, 1080], '1x1': [1080, 1080], '4x5': [1080, 1350]}[ratio];
+  return {durationSec: seconds, sizeBytes: 4, formatName: 'mov,mp4', video: {codec: 'h264', width: dims[0], height: dims[1], fps: 30, frames: Math.round(seconds * 30), durationSec: seconds}, audio: null};
+};
 const signedPost = async (env, obj, secret = 'cb-secret') => {
   const raw = JSON.stringify({ts: Date.now(), ...obj});
   return call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign(secret, raw)}});
@@ -158,7 +164,7 @@ test('callback: bad signature rejected, done without MP4 in R2 rejected, real do
   const sha = await sha256(mp4);
   const put = (sig, h = sha) => call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': h, 'x-signature': sig}});
   assert.equal((await put(await sign('cb-secret', `upload:${id}:${sha}`))).status, 200);
-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: mp4.length, sha256: sha, renderSeconds: 9})).status, 200);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: mp4.length, sha256: sha, renderSeconds: 9, probe: probeFor()})).status, 200);
   const v = await call(env, `/api/runs/${id}/video`, {cookie});
   assert.equal(v.status, 200);
   assert.equal(v.headers.get('content-type'), 'video/mp4');
@@ -180,8 +186,8 @@ test('callback replay: ts is required, an old ts is refused, and a finished run 
   const mp4 = new Uint8Array([1, 2, 3, 4]);
   const sha = await sha256(mp4);
   await call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': sha, 'x-signature': await sign('cb-secret', `upload:${id}:${sha}`)}});
-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha})).status, 200);
-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha})).status, 409);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha, probe: probeFor()})).status, 200);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha, probe: probeFor()})).status, 409);
 });
 
 test('a run that is still queued cannot report progress', async () => {
@@ -714,4 +720,41 @@ test('editor/public/viewer holds only UI code: no embedded project data, no unau
   assert.ok(!/data:[a-z]+\/[a-z]+;base64,[A-Za-z0-9+/]{200,}/.test(html), 'no embedded media');
   assert.ok(!/localStorage|sessionStorage|document\.cookie/.test(html), 'the page stores nothing');
   assert.ok(!/https?:\/\//.test(html.replace(/https?:\/\/www\.w3\.org[^"']*/g, '')), 'no third-party requests');
+});
+
+// ---- the Worker refuses to call a run done when the file is not what was asked for
+test('done is refused when the probe disagrees with the timeline, and the run is failed honestly', async () => {
+  const env = mkEnv();
+  const id = (await seedRun(env, 'dispatched')).id;
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  await env.BUCKET.put(`videos/${id}.mp4`, bytes, {});
+  const sha = await sha256(bytes);
+  await env.DB.prepare('UPDATE runs SET video_key = ?, video_sha256 = ? WHERE id = ?').bind(`videos/${id}.mp4`, sha, id).run();
+  const done = (probe) => signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: bytes.length, sha256: sha, probe});
+  const noProbe = await done(undefined);
+  assert.equal(noProbe.status, 409);
+  assert.equal((await noProbe.json()).code, 'OUTPUT_MISMATCH');
+  const row = await env.DB.prepare('SELECT status, error_code, error_message FROM runs WHERE id = ?').bind(id).first();
+  assert.equal(row.status, 'failed');
+  assert.equal(row.error_code, 'OUTPUT_MISMATCH');
+  assert.match(row.error_message, /PROBE_MISSING/);
+  assert.equal(env.BUCKET._m.has(`videos/${id}.mp4`), false, 'the bad file is removed from R2');
+  const ev = await env.DB.prepare("SELECT kind FROM events WHERE run_id = ? AND kind = 'run.output_mismatch'").bind(id).first();
+  assert.ok(ev, 'the mismatch is recorded as an event');
+});
+
+test('a probe with the wrong duration or the wrong size is refused too', async () => {
+  for (const [name, probe] of [['duration', {...probeFor(), durationSec: 99}], ['dimensions', {...probeFor(), video: {...probeFor().video, width: 1920, height: 1080}}]]) {
+    const env = mkEnv();
+    const id = (await seedRun(env, 'dispatched')).id;
+    const bytes = new Uint8Array([9, 9]);
+    await env.BUCKET.put(`videos/${id}.mp4`, bytes, {});
+    const sha = await sha256(bytes);
+    await env.DB.prepare('UPDATE runs SET video_key = ?, video_sha256 = ? WHERE id = ?').bind(`videos/${id}.mp4`, sha, id).run();
+    const r = await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: bytes.length, sha256: sha, probe});
+    assert.equal(r.status, 409, name);
+    const body = await r.json();
+    assert.equal(body.code, 'OUTPUT_MISMATCH');
+    assert.ok(body.problems.some((p) => p.code === (name === 'duration' ? 'DURATION_MISMATCH' : 'DIMENSIONS_MISMATCH')), name);
+  }
 });

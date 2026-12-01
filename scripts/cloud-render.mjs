@@ -64,6 +64,24 @@ async function renderRun(runId, ratioFromRun) {
   }
 }
 
+const execFileP = promisify(execFile);
+
+// ffprobe the finished file before uploading it: duration, size, fps, codec, audio. The Worker
+// checks the same numbers against the timeline, so a run cannot be called done on a file that is
+// not what was asked for.
+async function probeFile(path) {
+  let out;
+  try {
+    out = await execFileP('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path], {maxBuffer: 8 * 1024 * 1024});
+  } catch (e) {
+    const missing = e?.code === 'ENOENT';
+    const err = new Error(missing ? 'ffprobe is not installed on this runner (apt install ffmpeg)' : `ffprobe failed: ${String(e?.stderr || e?.message).slice(0, 300)}`);
+    err.code = missing ? 'PROBE_UNAVAILABLE' : 'PROBE_FAILED';
+    throw err;
+  }
+  return parseProbe(JSON.parse(out.stdout));
+}
+
 async function renderRunInner(runId, ratioFromRun) {
   const ratio = ratioFromRun || RATIO || '9x16';
   const fail = async (code, message) => { console.error(code, message); await report(runId, {status: 'failed', error: {code, message: String(message).slice(0, 500)}}); return false; };
@@ -87,13 +105,23 @@ async function renderRunInner(runId, ratioFromRun) {
   const final = await renderTask({...task, state: 'running'}, {onProgress: ({progress}) => { if (progress - last >= 20) { last = progress; report(runId, {status: 'running', progress}); } }});
   if (final.state !== 'done') return fail(final.error?.code || 'RENDER_FAILED', final.error?.message || 'render failed');
 
+  let probe;
+  try {
+    probe = await probeFile(task.outputPath);
+  } catch (e) {
+    return fail(e.code || 'PROBE_FAILED', e.message);
+  }
+  const verdict = checkProbe(probe, {timeline: snap.timeline, ratio: snap.ratio || ratio});
+  if (!verdict.ok) return fail('OUTPUT_MISMATCH', verdict.problems.map((p) => `${p.code}: ${p.message}`).join('; '));
+  console.log('probe', JSON.stringify({durationSec: probe.durationSec, size: probe.sizeBytes, fps: probe.video?.fps, codec: probe.video?.codec, audio: probe.audio?.codec || null}));
+
   const bytes = readFileSync(task.outputPath);
   const sha = sha256(bytes);
   const up = await fetch(`${base}/api/runner/upload?runId=${encodeURIComponent(runId)}`, {method: 'PUT', headers: {'x-sha256': sha, 'x-signature': hmac(`upload:${runId}:${sha}`)}, body: bytes});
   if (up.status === 413) return fail('UPLOAD_TOO_BIG', 'the Worker refused the MP4: it is over the deployment size cap');
   if (!up.ok) return fail('UPLOAD_FAILED', `upload returned ${up.status}`);
   const {r2Key} = await up.json();
-  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds});
+  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds, probe});
 }
 
 const loopArg = process.argv.indexOf('--loop');

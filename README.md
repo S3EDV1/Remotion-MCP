@@ -116,6 +116,13 @@ With neither `APP_PASSWORD` nor `ALLOW_OPEN=true`, the cloud API refuses every c
 (`503 GATE_REQUIRED`) except the health check and the signed runner routes. Set a password, or
 set `ALLOW_OPEN=true` on purpose.
 
+**The runner checks the file it produced.** Before uploading, `scripts/cloud-render.mjs` runs `ffprobe` on
+the MP4 and sends duration, size, fps, video codec and dimensions, and the audio stream if there is one.
+The Worker compares that against the snapshot's timeline and ratio and refuses to mark the run done when
+they disagree: the run is failed with `OUTPUT_MISMATCH`, the file is removed from R2, and the event says
+which numbers were wrong. A runner without `ffprobe` fails with `PROBE_UNAVAILABLE` instead of pretending.
+Tolerance is 5% of the timeline duration with a 1.5 s floor; fps must match the timeline exactly.
+
 **Run the renderer anywhere.** `scripts/cloud-render.mjs` is a plain Node script: GitHub Actions
 is only one way to start it. It needs `API_URL` and `CALLBACK_SECRET`, never Cloudflare keys.
 

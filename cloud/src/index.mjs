@@ -13,6 +13,7 @@ import {limits, timelineCost, publicLimits, ACTIVE_STATUSES} from './limits.mjs'
 import {cleanup, storageUsed} from './retention.mjs';
 import {reapStale, failQueued} from './reaper.mjs';
 import {validateTimeline as coreValidate} from '../../core/validate.mjs';
+import {checkProbe} from '../../core/probe.mjs';
 const newId = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 import {registry} from './nodes.mjs';
 
@@ -334,11 +335,23 @@ async function renderCallback(request, env) {
   if (String(body.sha256 || '').toLowerCase() !== String(run.video_sha256 || '').toLowerCase()) {
     return bad('the reported sha256 does not match the upload this run accepted', 409, {code: 'SHA_MISMATCH'});
   }
+  // the file must be what the timeline asked for, measured by the runner's ffprobe
+  const snapJson = JSON.parse(new TextDecoder().decode(snapBytes));
+  const verdict = checkProbe(body.probe || null, {timeline: snapJson.timeline, ratio: snapJson.ratio});
+  if (!verdict.ok) {
+    const why = verdict.problems.map((p) => `${p.code}: ${p.message}`).join('; ').slice(0, 500);
+    const failed = await env.DB.prepare(`UPDATE runs SET status='failed', error_code='OUTPUT_MISMATCH', error_message=?, video_key=NULL, bytes=NULL, updated_at=? WHERE id=? AND status IN ('dispatched','running')`)
+      .bind(why, now(), runId).run();
+    if (changed(failed) && env.BUCKET?.delete) await env.BUCKET.delete(expectedKey);
+    await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(newId('evt'), runId, 'run.output_mismatch', JSON.stringify({problems: verdict.problems}).slice(0, 2000), now()).run();
+    return bad(why, 409, {code: 'OUTPUT_MISMATCH', problems: verdict.problems});
+  }
   const upd = await env.DB.prepare(`UPDATE runs SET status='done', progress=100, render_seconds=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NOT NULL`)
     .bind(Number(body.renderSeconds) || null, now(), runId).run();
   if (!changed(upd)) return bad(`a ${run.status} run cannot finish`, 409, {code: 'BAD_STATE'});
   await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(newId('evt'), runId, 'run.done', JSON.stringify({r2Key: expectedKey, bytes}), now()).run();
+    .bind(newId('evt'), runId, 'run.done', JSON.stringify({r2Key: expectedKey, bytes, probe: body.probe || null}).slice(0, 2000), now()).run();
   return json({ok: true, runId, status: 'done'});
 }
 
