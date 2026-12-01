@@ -9,13 +9,14 @@
 <div id="top" class="ui">
 <div class="brand">مونتاج<small>NODE&nbsp;CANVAS</small></div>
 <button id="mcplamp" title="حالة اتصال الوكيل" aria-label="حالة الاتصال"></button>
-<div class="proj" id="projline">—</div>
+<div class="proj" id="projline">...</div>
 <div class="sp"></div>
 <div class="seg" id="stseg"><button data-s="fit" class="on">ملاءمة</button><button data-s="edit">تحرير</button><button data-s="render">رندر</button><button data-s="agent">وكيل</button></div>
 <div class="seg" id="laneseg"><button data-l="h" class="on">أفقي</button><button data-l="v">رأسي</button></div>
 <div class="seg" id="mseg"><button data-m="full">كامل</button><button data-m="light">خفيف</button><button data-m="off">إيقاف</button></div>
 <button id="mcpbtn" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
 <button id="phone" title="معاينة الهاتف">هاتف</button>
+<button id="morebtn" title="MCP" aria-label="MCP">...</button>
 <button id="savebtn" class="ghost" title="حفظ المشروع">حفظ</button>
 <button id="go">ولّد</button>
 </div>
@@ -411,7 +412,7 @@ function renderMcp(){
   if(calls.length){setLamp(calls[0].status==='ok'?'on':'err')}else setLamp('');
 }
 async function mcpPost(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});return {status:r.status,body:await r.json().catch(()=>null)}}
-$('#mcpbtn').onclick=()=>openMcp(true);
+$('#mcpbtn').onclick=()=>openMcp(true);$('#morebtn').onclick=()=>openMcp(true);
 lampEl.onclick=()=>openMcp(true);
 $('#mcpclose').onclick=()=>openMcp(false);
 $('#mcpGen').onclick=async()=>{const r=await mcpPost('/api/mcp/token');

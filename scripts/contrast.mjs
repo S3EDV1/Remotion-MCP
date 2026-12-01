@@ -12,7 +12,7 @@ export const PAIRS = [
   ['bone-2', 'panel', 4.5, 'secondary text on panel'],
   ['bone', 'ink', 4.5, 'body text on page'],
   ['bone-2', 'ink', 4.5, 'secondary text on page'],
-  ['accent-ink', 'accent', 3, 'white text on red primary button (19px bold = large text; every .btn is >= 19px bold)'],
+  ['accent-ink', 'accent', 4.5, 'white text on red primary button (all sizes)'],
   ['tab-ink', 'tab', 4.5, 'dark text on blue active tab'],
   ['steel', 'panel', 3, 'inactive tab icon/text (large) on panel'],
   ['steel', 'char', 3, 'inactive bottom tab on bar'],

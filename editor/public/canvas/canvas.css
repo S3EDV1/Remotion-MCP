@@ -22,6 +22,7 @@ body.phone #stage{inset:auto;inset-inline-start:50%;inset-block-start:50%;inline
 .seg button.on{background:var(--tab);color:var(--tab-ink);font-weight:700}
 #meter{font:600 10px var(--mono);color:var(--steel);letter-spacing:.06em;padding:0 4px;white-space:nowrap}
 #mcpbtn,#phone,#savebtn{block-size:var(--tap);min-inline-size:var(--tap);padding:0 12px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+#morebtn{display:none;block-size:var(--tap);min-inline-size:var(--tap);align-items:center;justify-content:center;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;cursor:pointer}
 #mcpbtn b{font:700 10px var(--mono);color:var(--tab)}
 #mcpbtn:hover,#phone:hover,#savebtn:hover{background:var(--panel)}
 #go{block-size:36px;padding:0 18px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:15px;cursor:pointer;flex:none}
@@ -188,8 +189,14 @@ html[dir="rtl"] .node>*{direction:rtl}
 #mcpCalls .c span:last-child{color:var(--steel)}
 
 /* ---------- mobile ---------- */
-body.mob #top{gap:6px;padding:0 8px}
-body.mob .brand small,body.mob #meter,body.mob #laneseg,body.mob #mseg{display:none}
+body.mob #top{gap:4px;padding:0 6px}
+body.mob .brand small,body.mob #laneseg,body.mob #mseg,body.mob .proj,body.mob #phone,body.mob #mcpbtn{display:none}
+body.mob #morebtn{display:inline-flex}
+body.mob .seg button{padding:0 5px;font-size:11px}
+body.mob .seg{padding:2px;gap:0}
+body.mob #mcplamp{padding:0;inline-size:32px;justify-content:center}
+body.mob .brand{font-size:0;gap:0}
+body.mob #savebtn,body.mob #go{padding:0 8px;min-inline-size:0;font-size:13px}
 body.mob .proj{font-size:12px}
 body.mob #mon{inline-size:170px}
 body.mob #insp{inset-inline:0;inset-block-end:0;inset-block-start:auto;inline-size:auto;max-block-size:88vh;border-start-start-radius:20px;border-start-end-radius:20px;border-end-start-radius:0;border-end-end-radius:0;transform:translate3d(0,100%,0);z-index:10}
