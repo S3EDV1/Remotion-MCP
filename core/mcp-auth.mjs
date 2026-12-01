@@ -126,7 +126,9 @@ export function verifyOpenPath(path) {
     return {ok: false, code: 'OPEN_PATH_BAD', message: 'no such endpoint'};
   }
   atomicWriteJson(OPEN_FILE, {...o, lastUsedAt: new Date().toISOString()});
-  return {ok: true, scope: 'open', caps: o.caps || OPEN_CAPS};
+  // the audit log records which open path was used by its first six hash characters,
+  // never the path itself
+  return {ok: true, scope: 'open', caps: o.caps || OPEN_CAPS, pathId: String(o.hash).slice(0, 6)};
 }
 
 // ---- daily caps (open mode). Bearer calls are counted too, but separately and
@@ -171,6 +173,7 @@ export function appendAudit(entry) {
   const line = JSON.stringify({
     ts: new Date().toISOString(),
     scope: entry.scope,
+    pathId: entry.pathId ?? null,
     tool: entry.tool,
     projectId: entry.projectId ?? null,
     status: entry.status,

@@ -15,6 +15,7 @@ const PORT = 4197;
 const BASE = `http://127.0.0.1:${PORT}`;
 const PW = 'test-pass-123';
 const DATA = mkdtempSync(join(tmpdir(), 'rmcp-mcp-'));
+process.env.RMCP_DATA_DIR = DATA; // in-process imports must use the same data folder as the server
 let child;
 let cookie = '';
 let token = '';
@@ -347,4 +348,50 @@ test('the settings endpoint tells the truth about the token and the open path', 
   const afterRevoke = await rpc('tools/list', {}, {auth: token});
   assert.equal(afterRevoke.status, 401);
   assert.equal(afterRevoke.body.error.code, 'MCP_TOKEN_REVOKED');
+});
+
+// ---- verdict 2 fixes
+test('a read-only Bearer token is refused on write, render and output tools, and still reads', async () => {
+  const {createToken} = await import('../core/mcp-auth.mjs');
+  const ro = createToken({scopes: ['read']}).token;
+
+  const list = await call('projects_list', {}, {auth: ro});
+  assert.equal(list.ok, true, 'a read scope reads');
+
+  for (const [name, args] of [
+    ['projects_create', {name: 'x'}],
+    ['nodes_delete', {projectId: 'p', nodeId: 's1'}],
+    ['pipeline_run', {projectId: 'p'}],
+    ['run_video', {runId: 't-1'}],
+  ]) {
+    const r = await call(name, args, {auth: ro});
+    assert.equal(r.error?.code, 'SCOPE_DENIED', `${name} must be refused for a read-only token, got ${JSON.stringify(r).slice(0, 120)}`);
+  }
+});
+
+test('the open path is not gated on Origin, and its audit lines carry a path id, never the path', async () => {
+  const enabled = await admin('/api/mcp/open/enable', {method: 'POST', body: JSON.stringify({write: 5, render: 5, total: 100})});
+  const {path} = await enabled.json();
+  const r = await fetch(`${BASE}/mcp/o/${path}`, {
+    method: 'POST',
+    headers: {'content-type': 'application/json', origin: 'https://some-other-origin.example'},
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'projects_list', arguments: {}}}),
+  });
+  assert.equal(r.status, 200, 'the open path must not depend on an Origin header');
+
+  const audit = await admin('/api/mcp/audit').then((x) => x.json());
+  const openLine = audit.calls.find((c) => c.scope === 'open');
+  assert.ok(openLine, 'an open call must be in the audit log');
+  assert.match(String(openLine.pathId), /^[0-9a-f]{6}$/, 'the audit line carries six hash characters as the path id');
+  const raw = JSON.stringify(audit.calls);
+  assert.ok(!raw.includes(path), 'the audit log must never contain the open path');
+  await admin('/api/mcp/open/disable', {method: 'POST'});
+});
+
+test('a tampered download signature is refused', async () => {
+  const {signDownload} = await import('../core/mcp.mjs');
+  const link = signDownload('t-20260101-000000-0000');
+  const tampered = link.url.replace(/sig=([0-9a-f]{2})/, (m, h) => 'sig=' + (h === 'ff' ? '00' : 'ff'));
+  const r = await fetch(`${BASE}${tampered}`);
+  assert.equal(r.status, 403);
 });

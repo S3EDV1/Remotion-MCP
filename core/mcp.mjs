@@ -9,7 +9,7 @@
 // Read tools carry readOnlyHint, so a client does not ask for confirmation on every
 // read. Delete tools never do: they stay write tools, so the client asks first.
 import {existsSync, statSync, readFileSync, writeFileSync, mkdirSync} from 'node:fs';
-import {createHmac, randomBytes} from 'node:crypto';
+import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 import {validateTimeline, formatProblems, RATIOS} from './validate.mjs';
@@ -150,7 +150,10 @@ export function verifyDownload(taskId, exp, sig) {
   if (!exp || !sig) return false;
   if (Number(exp) < Date.now()) return false;
   const want = createHmac('sha256', downloadSecret()).update(`${taskId}.${exp}`).digest('hex').slice(0, 32);
-  return want === String(sig);
+  const a = Buffer.from(String(sig));
+  const b = Buffer.from(want);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 const runView = (t) => ({
@@ -651,6 +654,19 @@ function rpcError(id, code, message, data) {
 async function callTool(name, args, ctx) {
   const t = T.find((x) => x.name === name);
   if (!t) return {isError: true, body: {ok: false, error: {code: 'TOOL_NOT_FOUND', message: `no tool named ${name}`}}};
+  // A Bearer token carries scopes, and they are enforced here: read, write, run, output.
+  // The open path has no scopes; it is guarded by its secret and its caps instead.
+  if (ctx.scope === 'bearer') {
+    const need = KIND_SCOPE[t.kind] || 'read';
+    const have = Array.isArray(ctx.scopes) ? ctx.scopes : [];
+    if (!have.includes(need)) {
+      return {isError: true, body: {ok: false, error: {
+        code: 'SCOPE_DENIED',
+        message: `this token has no "${need}" scope, which ${name} needs`,
+        needed: need, scopes: have,
+      }}};
+    }
+  }
   const kind = t.kind === 'render' ? 'render' : t.kind === 'read' || t.kind === 'output' ? 'read' : 'write';
   const cap = consume(ctx.scope, kind, ctx.caps || OPEN_CAPS);
   if (!cap.ok) return {isError: true, body: {ok: false, error: {code: cap.code, message: cap.message, limit: cap.limit, used: cap.used}}};
@@ -694,7 +710,7 @@ export async function handleRpc(msg, ctx) {
     if (typeof name !== 'string') return rpcError(id, -32602, 'invalid params: tools/call needs a tool name');
     const out = await callTool(name, args, ctx);
     appendAudit({
-      scope: ctx.scope, tool: name, projectId: args.projectId ?? null,
+      scope: ctx.scope, pathId: ctx.pathId ?? null, tool: name, projectId: args.projectId ?? null,
       status: out.isError ? 'error' : 'ok',
       code: out.isError ? out.body?.error?.code : null,
       taskId: out.body?.run?.runId ?? out.body?.runId ?? null,

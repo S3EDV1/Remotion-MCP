@@ -248,6 +248,10 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <div class="endpoint" id="mcpOpenPath" style="display:none"></div>
 <div class="st" id="mcpL5">آخر النداءات</div>
 <div id="mcpCalls"></div>
+<div class="st" id="mcpL6">رابط مشاهدة · عرض فقط</div>
+<div class="kv off" id="viewerState">—</div>
+<div class="row"><button class="btn" id="viewerNew">رابط جديد</button><button class="btn g" id="viewerRevoke">إلغاء الرابط</button></div>
+<div class="endpoint" id="viewerUrl" style="display:none"></div>
 <div class="note" id="mcpFoot">الرمز والمسار بيتخزنوا كبصمة بس، وبيتعرضوا مرة واحدة وقت الإنشاء. إلغاء الرمز بيقطع أي عميل فورًا.</div>
 </div>
 <div id="insp" class="ui">
@@ -293,6 +297,7 @@ function applyI18n(){
   set('#mcpcopy','canvas.mcp.copy');set('#mcpclose','canvas.mcp.close');
   set('#mcpL1','canvas.mcp.endpoint');set('#mcpL2','canvas.mcp.tokLabel');
   set('#mcpL3','canvas.mcp.hint');set('#mcpL4','canvas.mcp.openLabel');set('#mcpL5','canvas.mcp.calls');
+  set('#mcpL6','canvas.mcp.viewLabel');set('#viewerNew','canvas.mcp.viewNew');set('#viewerRevoke','canvas.mcp.viewRevoke');
   set('#mcpGen','canvas.mcp.gen');set('#mcpRevoke','canvas.mcp.revoke');
   set('#mcpOpenOn','canvas.mcp.openOn');set('#mcpOpenOff','canvas.mcp.kill');set('#mcpRotate','canvas.mcp.rotate');
   set('#mcpFoot','canvas.mcp.foot');set('#mcpWarn','canvas.mcp.warn');
@@ -698,6 +703,31 @@ else{c.focus();try{c.setSelectionRange(0,t.length)}catch(_){}mcpDone('النسخ
 (()=>{const h=$('#mcpdrag');let y0=0,on=false;
 h.addEventListener('pointerdown',e=>{on=true;y0=e.clientY;try{h.setPointerCapture(e.pointerId)}catch(_){}});
 h.addEventListener('pointerup',e=>{if(!on)return;on=false;if(e.clientY-y0>40)openMcp(false)})})();
+// ---- view-only link: created here, shown once, read-only for whoever has it
+const VIEW={state:null,url:null};
+async function loadViewer(){
+  try{const r=await fetch('/api/viewer',{cache:'no-store'});if(r.ok)VIEW.state=(await r.json()).viewer}catch(_){VIEW.state=null}
+  renderViewer();
+}
+function renderViewer(){
+  const v=VIEW.state;const el=$('#viewerState');
+  if(!v||!v.exists){el.className='kv off';el.textContent='مفيش رابط'}
+  else if(v.state==='revoked'){el.className='kv off';el.textContent='اتلغى'}
+  else if(v.state==='expired'){el.className='kv off';el.textContent='انتهت صلاحيته'}
+  else {el.className='kv ok';el.textContent='شغّال · عرض فقط · اتفتح آخر مرة: '+(v.lastOpenedAt?new Date(v.lastOpenedAt).toLocaleString('ar-EG'):'لسه')}
+  if(VIEW.url){$('#viewerUrl').style.display='';$('#viewerUrl').textContent=location.origin+VIEW.url}
+  else if(v&&v.state==='active'){$('#viewerUrl').style.display='';$('#viewerUrl').textContent='الرابط ظاهر مرة واحدة وقت الإنشاء — اعمل رابط جديد لو محتاجه'}
+  else $('#viewerUrl').style.display='none';
+}
+$('#viewerNew').onclick=async()=>{
+  const projectId=(window.__boot&&window.__boot.project)||null;
+  const r=await mcpPost('/api/viewer/link',{projectId});
+  if(r.body&&r.body.ok){VIEW.url=r.body.url;await loadViewer();mcpDone('الرابط اتولّد وظهر هنا مرة واحدة. اللي معاه الرابط يقدر يشوف المشروع والفيديو بس، ومش يقدر يعدّل حاجة.',false);showToast('تم توليد رابط المشاهدة')}
+  else mcpDone('مقدرتش أولّد رابط مشاهدة',true);
+};
+$('#viewerRevoke').onclick=async()=>{const r=await mcpPost('/api/viewer/revoke');
+  if(r.body&&r.body.ok){VIEW.url=null;await loadViewer();mcpDone('رابط المشاهدة اتلغى — أي حد فاتحه دلوقتي هيخرج',false)}else mcpDone('مقدرتش ألغي الرابط',true)};
+loadViewer();
 loadMcp();
 $('#go').onclick=()=>run();
 $('#zo').onclick=()=>{const c=content();zoomAt(c.x+c.w/2,c.y+c.h/2,.85)};

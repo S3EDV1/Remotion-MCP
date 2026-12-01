@@ -24,6 +24,10 @@ import {
   usage, readAudit, OPEN_CAPS,
 } from '../core/mcp-auth.mjs';
 import {receiveUpload, readAsset, MAX_ASSET_BYTES} from '../core/assets.mjs';
+import {
+  createViewerLink, revokeViewer, viewerStatus, verifyViewerToken, viewerById,
+  viewerUsage, consumeViewerRequest, viewerRouteAllowed, VIEWER_DAILY_CAP,
+} from '../core/viewer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, 'public');
@@ -69,6 +73,33 @@ function sessionCookie(req, value, maxAgeSec) {
   if (isHttps(req)) parts.push('Secure');
   return parts.join('; ');
 }
+
+// ---- viewer sessions: a read-only visitor. The cookie holds the link id and a
+// signature; the link record holds the scope, so revoking the link kills the cookie.
+const VIEWER_COOKIE = 'mj_viewer';
+const viewerSig = (id) => createHmac('sha256', SESSION_SECRET).update('viewer:' + id).digest('hex');
+
+function viewerSession(req) {
+  const raw = cookies(req)[VIEWER_COOKIE];
+  if (!raw) return null;
+  const [id, sig] = String(raw).split('.');
+  if (!id || !sig) return null;
+  const want = viewerSig(id);
+  try {
+    if (sig.length !== want.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null;
+  } catch { return null; }
+  const record = viewerById(id);
+  if (!record) return null;
+  return {id, record};
+}
+
+function viewerCookie(req, id, maxAgeSec) {
+  const parts = [`${VIEWER_COOKIE}=${id}.${viewerSig(id)}`, 'HttpOnly', 'SameSite=Lax', 'Path=/', `Max-Age=${maxAgeSec}`];
+  if (isHttps(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+const VIEWER_HEADERS = {'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow'};
 
 // login throttle: five failures per ten minutes per address, then 429 with Retry-After
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -200,8 +231,10 @@ function corsHeaders(req) {
   return h;
 }
 
-async function mcpPost(req, res, ctx) {
-  if (!originOk(req)) {
+async function mcpPost(req, res, ctx, {checkOrigin = true} = {}) {
+  // The Origin allow list belongs to the Bearer route. The open path is guarded by its
+  // secret, not by Origin: it is not confirmed that ChatGPT sends one.
+  if (checkOrigin && !originOk(req)) {
     return send(res, 403, {ok: false, error: {code: 'ORIGIN_NOT_ALLOWED', message: 'this Origin is not on the allow list'}});
   }
   let msg;
@@ -310,6 +343,16 @@ const routes = {
     return {ok: true, path: r.path, pathShownOnce: 'this is the only time the new open path is shown', open: openStatus()};
   },
   'GET /api/mcp/audit': () => ({ok: true, calls: readAudit({limit: 10})}),
+
+  // ---- view-only link (session-gated: only the owner creates or revokes one)
+  'GET /api/viewer': () => ({ok: true, viewer: viewerStatus(), cap: VIEWER_DAILY_CAP, usage: viewerUsage()}),
+  'POST /api/viewer/link': async (req) => {
+    const body = await readBody(req).catch(() => ({}));
+    const ttlDays = body?.ttlDays != null ? Math.max(0, Number(body.ttlDays) || 0) : 0;
+    const {url, record} = createViewerLink({projectId: body?.projectId || null, ttlDays});
+    return {ok: true, url, pathShownOnce: 'this is the only time the link is shown; the server keeps only its hash', link: record, viewer: viewerStatus()};
+  },
+  'POST /api/viewer/revoke': () => ({ok: true, ...revokeViewer(), viewer: viewerStatus()}),
 };
 
 const server = createServer(async (req, res) => {
@@ -317,6 +360,34 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
   try {
     const key = `${req.method} ${path}`;
+
+    // ---- view-only link. /v/<token> is the door: it swaps the token for a cookie and
+    // redirects to a clean url, so the token stops living in the address bar.
+    let vm;
+    if ((vm = path.match(/^\/v\/([0-9a-f]{32,128})\/?$/))) {
+      const who = verifyViewerToken(vm[1]);
+      if (!who.ok) {
+        res.writeHead(401, {'content-type': 'text/html; charset=utf-8', ...VIEWER_HEADERS, 'cache-control': 'no-store'});
+        return res.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>رابط غير صالح</title><body style="font-family:system-ui;background:#121311;color:#d8cbb4;padding:32px"><h1 style="font-size:18px">الرابط ده مش شغال</h1><p style="color:#6e7370">اتلغى أو انتهت صلاحيته. اطلب رابط جديد من صاحب المشروع.</p></body></html>');
+      }
+      res.writeHead(302, {location: '/v/', 'set-cookie': viewerCookie(req, who.id, 30 * 24 * 3600), ...VIEWER_HEADERS, 'cache-control': 'no-store'});
+      return res.end();
+    }
+    if (path === '/v' || path === '/v/') {
+      const vs = viewerSession(req);
+      if (!vs) {
+        res.writeHead(401, {'content-type': 'text/html; charset=utf-8', ...VIEWER_HEADERS, 'cache-control': 'no-store'});
+        return res.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>رابط مطلوب</title><body style="font-family:system-ui;background:#121311;color:#d8cbb4;padding:32px"><h1 style="font-size:18px">افتح رابط المشاهدة الكامل</h1><p style="color:#6e7370">الصفحة دي بتتفتح من الرابط اللي وصلك، مش من العنوان لوحده.</p></body></html>');
+      }
+      const cap = consumeViewerRequest();
+      if (!cap.ok) {
+        res.writeHead(429, {'content-type': 'text/html; charset=utf-8', ...VIEWER_HEADERS, 'cache-control': 'no-store'});
+        return res.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>حد الطلبات</title><body style="font-family:system-ui;background:#121311;color:#d8cbb4;padding:32px"><h1 style="font-size:18px">وصلت لحد الطلبات النهارده</h1><p style="color:#6e7370">جرّب تاني بكرة.</p></body></html>');
+      }
+      const page = readFileSync(join(PUBLIC, 'viewer', 'index.html'));
+      res.writeHead(200, {'content-type': 'text/html; charset=utf-8', ...VIEWER_HEADERS, 'cache-control': 'no-store'});
+      return res.end(page);
+    }
 
     // ---- MCP endpoints. Deliberately before the app gate: they carry their own auth.
     if (path === '/mcp' || path.startsWith('/mcp/')) {
@@ -344,7 +415,7 @@ const server = createServer(async (req, res) => {
         res.writeHead(401, {'content-type': 'application/json; charset=utf-8', ...corsHeaders(req)});
         return res.end(JSON.stringify({ok: false, error: {code: who.code, message: who.message}}));
       }
-      return mcpPost(req, res, {scope: 'open', caps: who.caps});
+      return mcpPost(req, res, {scope: 'open', caps: who.caps, pathId: who.pathId}, {checkOrigin: false});
     }
 
     // ---- signed download for MCP clients (no session: the signature is the auth)
@@ -357,6 +428,54 @@ const server = createServer(async (req, res) => {
       if (!t || t.state !== 'done' || !existsSync(t.outputPath)) return send(res, 404, {ok: false, error: {code: 'NO_FILE'}});
       res.writeHead(200, {'content-type': 'video/mp4', 'content-length': statSync(t.outputPath).size, 'cache-control': 'no-store'});
       return createReadStream(t.outputPath).pipe(res);
+    }
+
+    // ---- viewer API: read-only, allow-listed, scoped to one project.
+    if (path.startsWith('/api/')) {
+      const vs = viewerSession(req);
+      // A signed-in owner keeps full access; the viewer allow list applies to a viewer
+      // without a session. /api/viewer/state answers for both, so the same page works
+      // whether the person opening the link happens to be signed in or not.
+      const owner = authed(req);
+      if (vs && (path === '/api/viewer/state' || !owner)) {
+        if (!viewerRouteAllowed(req.method, path)) {
+          return send(res, 403, {ok: false, error: {code: 'VIEWER_FORBIDDEN', message: 'this link is view only'}});
+        }
+        const cap = consumeViewerRequest();
+        if (!cap.ok) return send(res, 429, {ok: false, error: {code: cap.code, message: cap.message}});
+        if (path === '/api/viewer/state') {
+          const p = vs.record.projectId ? readProject(vs.record.projectId) : null;
+          if (!p) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'the project behind this link is gone'}});
+          const tasks = listTasks({limit: 100}).filter((t) => t.projectId === p.id && t.state === 'done');
+          return send(res, 200, {
+            ok: true, viewOnly: true,
+            project: {id: p.id, name: p.name, updatedAt: p.updatedAt, timeline: p.timeline},
+            videos: tasks.map((t) => ({id: t.id, ratio: t.ratio, bytes: t.bytes, url: `/api/tasks/${t.id}/file`})),
+          });
+        }
+        const pm = path.match(/^\/api\/projects\/([\w-]+)$/);
+        if (pm) {
+          if (vs.record.projectId && pm[1] !== vs.record.projectId) {
+            return send(res, 403, {ok: false, error: {code: 'VIEWER_FORBIDDEN', message: 'this link is for one project'}});
+          }
+          const p = readProject(pm[1]);
+          return p ? send(res, 200, {ok: true, viewOnly: true, project: p}) : send(res, 404, {ok: false, error: {code: 'NOT_FOUND'}});
+        }
+        const tm = path.match(/^\/api\/tasks\/([\w-]+)(\/file)?$/);
+        if (tm) {
+          const t = readTask(tm[1]);
+          if (!t || (vs.record.projectId && t.projectId !== vs.record.projectId)) {
+            return send(res, 404, {ok: false, error: {code: 'NOT_FOUND'}});
+          }
+          if (tm[2]) {
+            if (t.state !== 'done' || !existsSync(t.outputPath)) return send(res, 404, {ok: false, error: {code: 'NO_FILE'}});
+            res.writeHead(200, {'content-type': 'video/mp4', 'content-length': statSync(t.outputPath).size, 'cache-control': 'no-store', ...VIEWER_HEADERS});
+            return createReadStream(t.outputPath).pipe(res);
+          }
+          return send(res, 200, {ok: true, viewOnly: true, task: taskPublic(t)});
+        }
+        return send(res, 403, {ok: false, error: {code: 'VIEWER_FORBIDDEN', message: 'this link is view only'}});
+      }
     }
 
     // ---- asset upload endpoint: the upload token is the auth, not the session

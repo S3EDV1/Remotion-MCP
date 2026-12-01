@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>مشاهدة · مونتاج</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+<style>
+  :root{--ink:#121311;--charcoal:#191b1a;--steel:#6e7370;--bone:#d8cbb4;--oxide:#b23a2e;--lit:#e05a4b;--lamp:#e8c17a;--ui:'Cairo',system-ui,sans-serif;--mono:ui-monospace,'SF Mono',monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(120% 90% at 70% 0%,#2a1512 0%,var(--ink) 60%);color:var(--bone);font-family:var(--ui);min-height:100vh;padding:18px 16px 40px}
+  header{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+  header h1{font-size:20px;font-weight:900;margin:0;flex:1}
+  .badge{font:700 10px var(--mono);color:var(--steel);box-shadow:inset 0 0 0 1px rgba(110,115,112,.4);border-radius:6px;padding:4px 8px}
+  .meta{font:600 11px var(--mono);color:var(--steel);margin-bottom:14px}
+  .scene{background:var(--charcoal);border-radius:12px;padding:12px 14px;margin-bottom:10px;box-shadow:inset 0 0 0 1px rgba(110,115,112,.28)}
+  .scene .hd{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  .scene .t{font-weight:700;font-size:14px;flex:1}
+  .scene .n{font:700 10px var(--mono);color:var(--lamp)}
+  .scene .d{font:600 10px var(--mono);color:var(--steel)}
+  .scene .bd{font-size:14px;line-height:1.7;white-space:pre-wrap}
+  .scene ul{margin:0;padding-inline-start:18px;line-height:1.8}
+  video{width:100%;border-radius:12px;margin-top:10px;background:#000}
+  .empty{color:var(--steel);font-size:13px;line-height:1.8}
+  footer{margin-top:24px;color:var(--steel);font:600 10px var(--mono)}
+</style></head>
+<body>
+<header><h1 id="title">—</h1><span class="badge">مشاهدة فقط</span></header>
+<div class="meta" id="meta">…</div>
+<div id="scenes"></div>
+<div id="videos"></div>
+<footer>هذه الصفحة للعرض فقط. لا يمكن التعديل أو الرندر من هنا.</footer>
+<script type="module">
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const LABEL = {title: 'عنوان', text: 'نص', bullets: 'نقاط', outro: 'خاتمة'};
+async function load() {
+  const r = await fetch('/api/viewer/state', {cache: 'no-store'});
+  if (!r.ok) { $('#meta').textContent = 'الرابط ده مش شغال أو انتهت صلاحيته.'; return; }
+  const j = await r.json();
+  const tl = j.project.timeline;
+  $('#title').textContent = tl.meta?.title || j.project.name;
+  const total = (tl.scenes || []).reduce((a, s) => a + (Number(s.durationSec) || 0), 0);
+  $('#meta').textContent = `${(tl.scenes || []).length} مشاهد · ${total} ثانية · ${tl.meta?.fps || 30} إطار/ث`;
+  $('#scenes').innerHTML = (tl.scenes || []).map((s, i) => {
+    const body = s.type === 'bullets'
+      ? `<ul>${(s.items || []).map((it) => `<li>${esc(it)}</li>`).join('')}</ul>`
+      : `<div class="bd">${esc(s.text || '')}</div>`;
+    return `<div class="scene"><div class="hd"><span class="n">${String(i + 1).padStart(2, '0')}</span><span class="t">${LABEL[s.type] || s.type}</span><span class="d">${s.durationSec} ث</span></div>${body}</div>`;
+  }).join('');
+  $('#videos').innerHTML = (j.videos || []).length
+    ? j.videos.map((v) => `<div class="scene"><div class="hd"><span class="t">الفيديو</span><span class="d">${Math.round((v.bytes || 0) / 1024)} KB</span></div><video controls preload="metadata" src="${v.url}"></video></div>`).join('')
+    : '<div class="empty">مفيش فيديو جاهز للمشروع ده لسه.</div>';
+}
+load();
+</script>
+</body></html>
