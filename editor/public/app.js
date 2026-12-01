@@ -14,6 +14,10 @@ const RATIOS = ['9x16', '16x9', '1x1', '4x5'];
 const RATIO_LABEL = {'9x16': 'طولي 9:16', '16x9': 'عرضي 16:9', '1x1': 'مربع 1:1', '4x5': '٤:٥'};
 const SCENE_TYPES = {title: 'عنوان', text: 'نص', bullets: 'نقاط', outro: 'خاتمة'};
 const RATIO_KEY = {'9x16': '9:16', '16x9': '16:9', '1x1': '1:1', '4x5': '4:5'};
+// Node accents: every scene type gets one color, the way an automation canvas
+// colors its block types. Same red/steel/bone palette as the rest of the bench.
+const SCENE_ACCENT = {title: '#e05a4b', text: '#d8cbb4', bullets: '#9aa39c', outro: '#7fa065'};
+const SCENE_GLYPH = {title: 'T', text: '≡', bullets: '•', outro: '■'};
 
 function blankTimeline() {
   return {
@@ -118,6 +122,7 @@ function strip() {
       <div class="frame-cell ${i === S.sel ? 'sel' : ''}" data-scene="${i}">
         <span class="port pin"></span><span class="port pout"></span>
         <span class="nlamp ${sc.text || (sc.items || []).length ? 'ok' : ''}"></span>
+        <span class="ftag" style="--acc:${SCENE_ACCENT[sc.type] || '#6e7370'}"><i>${SCENE_GLYPH[sc.type] || '?'}</i></span>
         <span class="fno">${String(i + 1).padStart(2, '0')}</span>
         <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
         <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
@@ -167,7 +172,7 @@ function gate() {
   const led = `00:0${Math.floor(S.scrub / 60)}:${String(Math.floor(S.scrub % 60)).padStart(2, '0')}:${String(fr).padStart(2, '0')}`;
   return `
   <div class="gate">
-    <div class="gate-head"><span class="dot"></span>بوابة الفحص · معاينة تقريبية — الشكل النهائي بيتحدد في الرندر<span class="ledtc">${led}</span></div>
+    <div class="gate-head"><span class="dot"></span><span class="nodechip">NODE · SC ${String(S.sel + 1).padStart(2, '0')}</span>بوابة الفحص · معاينة تقريبية — الشكل النهائي بيتحدد في الرندر<span class="ledtc">${led}</span></div>
     <div class="gate-view">
       <div class="screen-mount">
         <svg class="reg-marks" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
