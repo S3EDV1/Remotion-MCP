@@ -1,0 +1,440 @@
+commit 4e6bc7f00c27034c52d05f2934474b4feeaadfc7
+Author: Instinct Agent <agent@instinct.com>
+Date:   Tue Dec 1 16:45:18 2026 +0200
+
+    A6: the projects page manages projects per row
+    
+    Rename, duplicate and delete from a kebab on each row, an empty state that
+    opens a new project, and the same confirm dialog as every other destructive
+    action. Server: DELETE /api/projects/:id, POST /api/projects/:id/duplicate,
+    POST /api/projects/:id/rename, each answering with the fresh list.
+
+diff --git a/editor/public/app.css b/editor/public/app.css
+index d4d2583..13c52ff 100644
+--- a/editor/public/app.css
++++ b/editor/public/app.css
+@@ -7,6 +7,18 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
+ .latin{font-family:var(--mono)}
+ .spacer{flex:1}
+ 
++/* projects: the per-row menu and the empty state */
++.prow{position:relative}
++.kebab{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:18px;line-height:1;cursor:pointer}
++.kebab:hover{background:var(--panel)}
++.pmenu{position:absolute;inset-block-start:calc(100% - 4px);inset-inline-end:var(--size-2);z-index:30;min-inline-size:200px;display:grid;gap:2px;padding:var(--size-1);background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-card)}
++.pmenu .mi.danger{color:var(--bad)}
++.pmenu .mi.danger:hover{background:var(--accent-deep)}
++.plate.empty{place-items:center;text-align:center;gap:var(--size-2)}
++.plate.empty .btn{min-inline-size:220px}
++.cdfield{display:grid;gap:var(--size-1)}
++.cdfield span{font-size:12px;color:var(--bone-2)}
++.cdfield input{inline-size:100%;min-block-size:var(--tap);background:var(--ink);border:1px solid var(--line);border-radius:var(--r-ctl);padding:0 12px;color:var(--bone);font-size:14px}
+ /* confirm dialog: flat scrim (no blur), bottom sheet on a phone, centred card above */
+ .scrim{position:fixed;inset:0;z-index:70;background:var(--scrim)}
+ .cdlg{position:fixed;z-index:71;inset-inline:0;inset-block-end:0;display:grid;gap:var(--size-2);padding:var(--size-3);background:var(--panel);border:1px solid var(--line);border-start-start-radius:20px;border-start-end-radius:20px;box-shadow:var(--shadow-card);max-block-size:80vh;overflow:auto}
+diff --git a/editor/public/app.js b/editor/public/app.js
+index 5122098..6b36f38 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -100,9 +100,16 @@ const S = {
+   session: null,
+   mcp: null,
+   confirm: null,
++  pmenu: null,
+ };
+ 
+-window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; S.menu = false; render(); });
++window.addEventListener('hashchange', () => {
++  S.route = location.hash.replace('#', '') || '/home';
++  S.msg = null; S.menu = false; S.pmenu = null;
++  render();
++  // the projects page is a list of what is on disk, so it re-reads when it opens
++  if (S.route === '/projects') refreshState().then(render);
++});
+ 
+ // A cloud run is shown as a task so the run log keeps one shape in both modes.
+ // Nothing is invented: a run without video bytes in R2 has no video here.
+@@ -206,9 +213,11 @@ async function doLogout() {
+ // One dialog for every destructive action: bottom sheet on a phone, centred card
+ // on a wider screen, flat scrim (no blur), focus starts on Cancel, Esc cancels,
+ // and Tab stays inside. Nothing destructive happens until the second button.
+-function askConfirm({title, body, ok, danger = false, run}) {
+-  S.confirm = {title, body, ok, danger, run};
++function askConfirm({title, body, ok, danger = false, field = null, run}) {
++  S.confirm = {title, body, ok, danger, field, run};
+   render();
++  const f = document.querySelector('.cdlg input');
++  if (f) { f.focus(); if (f.select) f.select(); return; }
+   const c = document.querySelector('.cdlg [data-cd="cancel"]');
+   if (c) c.focus();
+ }
+@@ -223,7 +232,8 @@ function confirmHtml() {
+   <div class="scrim" data-cd="cancel"></div>
+   <div class="cdlg" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
+     <h4 id="cdTitle">${esc(c.title)}</h4>
+-    <p id="cdBody">${esc(c.body)}</p>
++    ${c.body ? `<p id="cdBody">${esc(c.body)}</p>` : ''}
++    ${c.field ? `<label class="cdfield"><span>${esc(c.field.label)}</span><input type="text" maxlength="120" value="${esc(c.field.value || '')}"></label>` : ''}
+     <div class="cdrow">
+       <button class="btn ghost" data-cd="cancel">${L('cf.cancel')}</button>
+       <button class="btn ${c.danger ? 'danger-solid' : ''}" data-cd="ok">${esc(c.ok)}</button>
+@@ -479,11 +489,22 @@ function homePage() {
+ 
+ function projectsPage() {
+   const list = S.projects.length ? S.projects.map((p) => `
+-    <div class="card runnode">
++    <div class="card runnode prow">
+       <span class="nodechip">PRJ · ${esc(String(p.id).slice(-4))}</span>
+       <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes != null ? L('pl.scenes', {n: p.scenes}) : L('pl.runs', {n: p.runs || 0})} · ${L('pl.last')} ${esc(fmtWhen(p.updatedAt))}</div></div>
+       <button class="btn ghost small" data-open="${p.id}">${t('btn.open')}</button>
+-    </div>`).join('') : `<div class="card"><div class="grow">${L('pl.none')}</div></div>`;
++      <button class="kebab" data-pmenu="${esc(p.id)}" aria-haspopup="menu" aria-expanded="${S.pmenu === p.id ? 'true' : 'false'}" aria-label="${L('prj.menu')}" title="${L('prj.menu')}">⋯</button>
++      ${S.pmenu === p.id ? `<div class="pmenu" role="menu">
++        <button class="mi" role="menuitem" data-pact="rename" data-id="${esc(p.id)}">${L('prj.rename')}</button>
++        <button class="mi" role="menuitem" data-pact="dup" data-id="${esc(p.id)}">${L('prj.dup')}</button>
++        <button class="mi danger" role="menuitem" data-pact="del" data-id="${esc(p.id)}">${L('prj.del')}</button>
++      </div>` : ''}
++    </div>`).join('') : `
++    <div class="plate empty">
++      <h3>${L('prj.empty.t')}</h3>
++      <p class="hint">${L('prj.empty.b')}</p>
++      <button class="btn" data-act="new-open">${L('prj.empty.ok')}</button>
++    </div>`;
+   return `<div class="page"><h2>${t('page.projects')}</h2>${banner()}${list}</div>`;
+ }
+ 
+@@ -771,7 +792,14 @@ document.addEventListener('click', async (e) => {
+   if (cd && S.confirm) {
+     const kind = cd.dataset.cd;
+     if (kind === 'cancel') { closeConfirm(); return; }
+-    if (kind === 'ok') { const run = S.confirm.run; closeConfirm(); if (run) await run(); return; }
++    if (kind === 'ok') {
++      const run = S.confirm.run;
++      const input = document.querySelector('.cdlg input');
++      const value = input ? input.value.trim() : undefined;
++      closeConfirm();
++      if (run) await run(value);
++      return;
++    }
+   }
+   if (S.confirm) return; // the dialog is modal: nothing behind it reacts
+   if (e.target.closest('#more')) { S.menu = !S.menu; render(); return; }
+@@ -782,6 +810,46 @@ document.addEventListener('click', async (e) => {
+   if (ratioBtn) { S.ratio = ratioBtn.dataset.ratio; render(); return; }
+   const tabBtn = e.target.closest('[data-tab]');
+   if (tabBtn) { S.benchTab = tabBtn.dataset.tab; render(); return; }
++  const pmBtn = e.target.closest('[data-pmenu]');
++  if (pmBtn) { S.pmenu = S.pmenu === pmBtn.dataset.pmenu ? null : pmBtn.dataset.pmenu; render(); return; }
++  if (S.pmenu && !e.target.closest('.pmenu')) { S.pmenu = null; }
++  const pAct = e.target.closest('[data-pact]');
++  if (pAct) {
++    const id = pAct.dataset.id;
++    const p = S.projects.find((x) => x.id === id);
++    S.pmenu = null;
++    if (pAct.dataset.pact === 'rename' && p) {
++      askConfirm({
++        title: L('prj.rename.t'), field: {label: L('prj.rename.l'), value: p.name}, ok: L('prj.rename.ok'),
++        run: async (name) => {
++          if (!name) return;
++          const {body} = await api(`/api/projects/${id}/rename`, {name});
++          if (body?.ok) { S.msg = {kind: 'ok', text: L('m.renamed', {name})}; await refreshState(); }
++          else S.msg = {kind: 'err', text: body?.error?.message || L('prj.fail')};
++          render();
++        },
++      });
++      return;
++    }
++    if (pAct.dataset.pact === 'dup') {
++      const {body} = await api(`/api/projects/${id}/duplicate`, {});
++      S.msg = body?.ok ? {kind: 'ok', text: L('m.dupped', {name: body.project.name})} : {kind: 'err', text: body?.error?.message || L('prj.fail')};
++      await refreshState(); render();
++      return;
++    }
++    if (pAct.dataset.pact === 'del' && p) {
++      askConfirm({
++        title: L('prj.del.t'), body: L('prj.del.b', {name: p.name}), ok: L('prj.del.ok'), danger: true,
++        run: async () => {
++          const {body} = await api(`/api/projects/${id}`, {}, 'DELETE');
++          if (body?.ok) { S.msg = {kind: 'note', text: L('m.deleted', {name: p.name})}; await refreshState(); }
++          else S.msg = {kind: 'err', text: body?.error?.message || L('prj.fail')};
++          render();
++        },
++      });
++      return;
++    }
++  }
+   const openBtn = e.target.closest('[data-open]');
+   if (openBtn) {
+     const {body} = await api(`/api/projects/${openBtn.dataset.open}`);
+@@ -843,6 +911,11 @@ document.addEventListener('click', async (e) => {
+   }
+   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
+   if (act === 'tools-retry') { await loadTools(true); return; }
++  if (act === 'new-open') {
++    S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false;
++    S.msg = {kind: 'note', text: L('m.newEmpty')};
++    location.hash = '#/editor'; render(); return;
++  }
+   if (act === 'logout') { await doLogout(); return; }
+   if (act === 'add-scene') mutate(() => {
+     const n = S.tl.scenes.length + 1;
+@@ -1005,6 +1078,10 @@ document.addEventListener('keydown', (e) => {
+   if (S.confirm) {
+     if (e.key === 'Escape') { e.preventDefault(); closeConfirm(); return; }
+     if (e.key === 'Tab') trapTab(e);
++    if (e.key === 'Enter' && document.activeElement?.tagName === 'INPUT') {
++      e.preventDefault();
++      document.querySelector('.cdlg [data-cd="ok"]')?.click();
++    }
+     return;
+   }
+   if (e.key === 'Escape' && S.menu) { S.menu = false; render(); }
+diff --git a/editor/public/i18n.js b/editor/public/i18n.js
+index c0e268e..5b9ff13 100644
+--- a/editor/public/i18n.js
++++ b/editor/public/i18n.js
+@@ -231,6 +231,23 @@ export const STRINGS = {
+     'm.bullet': 'نقطة',
+     'menu.more': 'المزيد',
+     'cf.cancel': 'إلغاء',
++    'prj.menu': 'خيارات المشروع',
++    'prj.rename': 'غيّر الاسم',
++    'prj.dup': 'انسخ المشروع',
++    'prj.del': 'احذف المشروع',
++    'prj.rename.t': 'اسم المشروع',
++    'prj.rename.l': 'الاسم',
++    'prj.rename.ok': 'احفظ الاسم',
++    'prj.del.t': 'حذف المشروع؟',
++    'prj.del.b': 'المشروع «{name}» هيتشال من الجهاز. مش هينفع ترجّعه.',
++    'prj.del.ok': 'احذف المشروع',
++    'prj.empty.t': 'مفيش مشاريع لسه',
++    'prj.empty.b': 'أول مشروع بيبدأ بمشهد عنوان ومشهد نص ومشهد ختام، وتقدر تعدّلهم من المحرر.',
++    'prj.empty.ok': 'ابدأ مشروع جديد',
++    'prj.fail': 'العملية ما نجحتش.',
++    'm.renamed': 'الاسم اتغيّر لـ «{name}».',
++    'm.dupped': 'اتعمل نسخة اسمها «{name}».',
++    'm.deleted': 'المشروع «{name}» اتشال.',
+     'cf.ok': 'تأكيد',
+     'cf.delete': 'احذف',
+     'cf.scene.t': 'حذف المشهد؟',
+@@ -518,6 +535,23 @@ export const STRINGS = {
+     'm.bullet': 'Point',
+     'menu.more': 'More',
+     'cf.cancel': 'Cancel',
++    'prj.menu': 'Project options',
++    'prj.rename': 'Rename',
++    'prj.dup': 'Duplicate',
++    'prj.del': 'Delete',
++    'prj.rename.t': 'Project name',
++    'prj.rename.l': 'Name',
++    'prj.rename.ok': 'Save name',
++    'prj.del.t': 'Delete this project?',
++    'prj.del.b': '"${name}" is removed from this machine. There is no undo.',
++    'prj.del.ok': 'Delete project',
++    'prj.empty.t': 'No projects yet',
++    'prj.empty.b': 'A first project starts with a title, a text and an outro scene, and you edit them in the editor.',
++    'prj.empty.ok': 'Start a new project',
++    'prj.fail': 'That did not work.',
++    'm.renamed': 'Renamed to "{name}".',
++    'm.dupped': 'A copy named "{name}" was made.',
++    'm.deleted': 'The project "{name}" was deleted.',
+     'cf.ok': 'Confirm',
+     'cf.delete': 'Delete',
+     'cf.scene.t': 'Delete this scene?',
+diff --git a/editor/server.mjs b/editor/server.mjs
+index 395ed8c..7bcdc2e 100644
+--- a/editor/server.mjs
++++ b/editor/server.mjs
+@@ -14,7 +14,7 @@ import {spawn} from 'node:child_process';
+ import {createHmac, timingSafeEqual, randomBytes} from 'node:crypto';
+ import {validateTimeline, RATIOS} from '../core/validate.mjs';
+ import {
+-  ROOT, listProjects, readProject, saveProject,
++  ROOT, listProjects, readProject, saveProject, deleteProject, duplicateProject,
+   createTask, listTasks, readTask, workerInfo,
+ } from '../core/store.mjs';
+ import {handleRpc, toolCatalog, toolRegistry, PROTOCOL_VERSION, verifyDownload} from '../core/mcp.mjs';
+@@ -540,6 +540,28 @@ const server = createServer(async (req, res) => {
+       const p = readProject(m[1]);
+       return p ? send(res, 200, {ok: true, project: p}) : send(res, 404, {ok: false, error: {code: 'NOT_FOUND'}});
+     }
++    // rename, duplicate and delete: the projects page does these per row, and each one
++    // answers with the new state of the list so the page never guesses
++    if ((m = path.match(/^\/api\/projects\/([\w-]+)$/)) && req.method === 'DELETE') {
++      if (!readProject(m[1])) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
++      deleteProject(m[1]);
++      return send(res, 200, {ok: true, projects: listProjects()});
++    }
++    if ((m = path.match(/^\/api\/projects\/([\w-]+)\/duplicate$/)) && req.method === 'POST') {
++      const src = readProject(m[1]);
++      if (!src) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
++      const copy = duplicateProject(m[1]);
++      return send(res, 200, {ok: true, project: {id: copy.id, name: copy.name, updatedAt: copy.updatedAt}, projects: listProjects()});
++    }
++    if ((m = path.match(/^\/api\/projects\/([\w-]+)\/rename$/)) && req.method === 'POST') {
++      const src = readProject(m[1]);
++      if (!src) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
++      const body = await readBody(req);
++      const name = String(body.name || '').trim();
++      if (!name) return send(res, 400, {ok: false, error: {code: 'NAME_REQUIRED', message: 'a project needs a name'}});
++      const saved = saveProject({id: src.id, name, timeline: src.timeline});
++      return send(res, 200, {ok: true, project: {id: saved.id, name: saved.name, updatedAt: saved.updatedAt}, projects: listProjects()});
++    }
+     if ((m = path.match(/^\/api\/tasks\/([\w-]+)$/)) && req.method === 'GET') {
+       const t = readTask(m[1]);
+       return t ? send(res, 200, {ok: true, task: taskPublic(t), worker: workerInfo()}) : send(res, 404, {ok: false, error: {code: 'NOT_FOUND'}});
+diff --git a/tests/projects.test.mjs b/tests/projects.test.mjs
+new file mode 100644
+index 0000000..77e75e9
+--- /dev/null
++++ b/tests/projects.test.mjs
+@@ -0,0 +1,149 @@
++// A6: the projects page does rename, duplicate and delete per row, and an empty
++// list offers a new project. Browser test against a real server in open mode.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {spawn} from 'node:child_process';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++const PORT = 4398;
++const BASE = `http://127.0.0.1:${PORT}`;
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const tl = (title) => ({
++  meta: {title, lang: 'ar', dir: 'rtl', fps: 30},
++  theme: {bg1: '#121311', bg2: '#191b1a', accent: '#e05a4b', text: '#d8cbb4', muted: '#6e7370'},
++  scenes: [{id: 's1', type: 'title', durationSec: 3, text: title}, {id: 's2', type: 'text', durationSec: 3, text: 'نص'}, {id: 's3', type: 'outro', durationSec: 2, text: 'تم'}],
++});
++
++test('projects: rename, duplicate, delete per row, and the empty state', {timeout: 180000}, async () => {
++  const dir = mkdtempSync(join(tmpdir(), 'rmcp-prj-'));
++  const srv = spawn(process.execPath, ['editor/server.mjs'], {env: {...process.env, PORT: String(PORT), AUTH_MODE: 'open', RMCP_DATA_DIR: dir}, stdio: 'ignore'});
++  let browser;
++  try {
++    for (let i = 0; i < 40; i++) { try { await fetch(`${BASE}/api/state`); break; } catch { await sleep(250); } }
++
++    // HTTP first: the three routes the page uses
++    const mk = async (id, name) => (await fetch(`${BASE}/api/projects`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({id, name, timeline: tl(name)})})).status;
++    assert.equal(await mk('pa', 'المشروع أ'), 200);
++    assert.equal(await mk('pb', 'المشروع ب'), 200);
++    const ren = await (await fetch(`${BASE}/api/projects/pa/rename`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({name: 'اسم جديد'})})).json();
++    assert.equal(ren.ok, true);
++    assert.equal(ren.project.name, 'اسم جديد');
++    const blank = await fetch(`${BASE}/api/projects/pa/rename`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({name: '   '})});
++    assert.equal(blank.status, 400, 'an empty name is refused');
++    const dup = await (await fetch(`${BASE}/api/projects/pa/duplicate`, {method: 'POST'})).json();
++    assert.equal(dup.ok, true);
++    assert.ok(dup.project.id !== 'pa', 'the copy has its own id');
++    assert.ok(dup.projects.some((p) => p.id === dup.project.id), 'the copy is in the list the route returns');
++    const del = await (await fetch(`${BASE}/api/projects/pb`, {method: 'DELETE'})).json();
++    assert.equal(del.ok, true);
++    assert.ok(!del.projects.some((p) => p.id === 'pb'), 'the deleted project is gone from the list');
++    assert.equal((await fetch(`${BASE}/api/projects/pb`)).status, 404, 'and a read of it is 404');
++
++    const {ensureBrowser, openBrowser} = await import('@remotion/renderer');
++    await ensureBrowser();
++    browser = await openBrowser('chrome', {chromiumOptions: {}});
++    const page = await browser.newPage({context: () => null, logLevel: 'error', indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => {}});
++    await page.setViewport({width: 390, height: 820, deviceScaleFactor: 1});
++    await page.goto({url: `${BASE}/index.html`, timeout: 30000});
++    await sleep(900);
++    await page.evaluate(() => { location.hash = '#/projects'; });
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('[data-pmenu]')))) break; await sleep(250); }
++
++    const rows = await page.evaluate(() => [...document.querySelectorAll('.prow')].map((r) => {
++      const k = r.querySelector('[data-pmenu]').getBoundingClientRect();
++      return {name: r.querySelector('.t').textContent, kebab: [Math.round(k.left), Math.round(k.right), Math.round(k.height)]};
++    }));
++    assert.ok(rows.length >= 2, `the page lists ${rows.length} projects`);
++    for (const r of rows) {
++      assert.ok(r.kebab[2] >= 44, `the menu button on "${r.name}" is 44px`);
++      assert.ok(r.kebab[0] >= 0 && r.kebab[1] <= 390, `the menu button on "${r.name}" is inside the viewport`);
++    }
++
++    // rename through the row menu
++    const renamed = await page.evaluate(async () => {
++      document.querySelector('[data-pmenu]').click();
++      await new Promise((r) => setTimeout(r, 100));
++      const items = [...document.querySelectorAll('.pmenu .mi')].map((b) => ({act: b.dataset.pact, h: Math.round(b.getBoundingClientRect().height)}));
++      document.querySelector('.pmenu [data-pact="rename"]').click();
++      await new Promise((r) => setTimeout(r, 150));
++      const input = document.querySelector('.cdlg input');
++      const focused = document.activeElement === input;
++      const ir = input.getBoundingClientRect();
++      const field = {h: Math.round(ir.height), l: Math.round(ir.left), r: Math.round(ir.right), selected: input.selectionStart === 0 && input.selectionEnd === input.value.length};
++      input.value = 'اسم من القائمة';
++      document.querySelector('.cdlg [data-cd="ok"]').click();
++      await new Promise((r) => setTimeout(r, 700));
++      return {items, focused, field, names: [...document.querySelectorAll('.prow .t')].map((e) => e.textContent)};
++    });
++    assert.deepEqual(renamed.items.map((i) => i.act), ['rename', 'dup', 'del'], 'the row menu holds rename, duplicate and delete');
++    for (const i of renamed.items) assert.ok(i.h >= 44, `menu item ${i.act} is ${i.h}px high`);
++    assert.ok(renamed.focused, 'the rename field takes focus');
++    assert.ok(renamed.field.h >= 44, `the rename field is ${renamed.field.h}px high`);
++    assert.ok(renamed.field.l >= 0 && renamed.field.r <= 390, 'the rename field is inside the viewport');
++    assert.ok(renamed.field.selected, 'the current name is preselected so typing replaces it');
++    assert.ok(renamed.names.includes('اسم من القائمة'), 'the row shows the new name');
++
++    // duplicate
++    const before = await page.evaluate(() => document.querySelectorAll('.prow').length);
++    await page.evaluate(async () => {
++      document.querySelector('[data-pmenu]').click();
++      await new Promise((r) => setTimeout(r, 100));
++      document.querySelector('.pmenu [data-pact="dup"]').click();
++      await new Promise((r) => setTimeout(r, 800));
++    });
++    assert.equal(await page.evaluate(() => document.querySelectorAll('.prow').length), before + 1, 'duplicate adds a row');
++
++    // delete asks first, then removes the row
++    const deleted = await page.evaluate(async () => {
++      const row = document.querySelector('.prow');
++      const name = row.querySelector('.t').textContent;
++      row.querySelector('[data-pmenu]').click();
++      await new Promise((r) => setTimeout(r, 100));
++      document.querySelector('.pmenu [data-pact="del"]').click();
++      await new Promise((r) => setTimeout(r, 150));
++      const dialog = Boolean(document.querySelector('.cdlg'));
++      const stillThere = [...document.querySelectorAll('.prow .t')].some((e) => e.textContent === name);
++      document.querySelector('.cdlg [data-cd="cancel"]').click();
++      await new Promise((r) => setTimeout(r, 200));
++      const afterCancel = [...document.querySelectorAll('.prow .t')].some((e) => e.textContent === name);
++      document.querySelector('.prow [data-pmenu]').click();
++      await new Promise((r) => setTimeout(r, 100));
++      document.querySelector('.pmenu [data-pact="del"]').click();
++      await new Promise((r) => setTimeout(r, 150));
++      document.querySelector('.cdlg [data-cd="ok"]').click();
++      await new Promise((r) => setTimeout(r, 800));
++      return {dialog, stillThere, afterCancel, rows: document.querySelectorAll('.prow').length, name, names: [...document.querySelectorAll('.prow .t')].map((e) => e.textContent)};
++    });
++    assert.ok(deleted.dialog, 'delete asks first');
++    assert.ok(deleted.stillThere && deleted.afterCancel, 'cancel keeps the project');
++    assert.equal(deleted.rows, before, 'confirm removes one row');
++    assert.ok(!deleted.names.includes(deleted.name), 'and the deleted name is gone');
++
++    // empty state: delete everything, then the page offers a new project
++    const ids = await page.evaluate(async () => (await (await fetch('/api/projects')).json()).projects.map((p) => p.id));
++    assert.ok(ids.length > 0, 'there are projects to clear');
++    for (const id of ids) await fetch(`${BASE}/api/projects/${id}`, {method: 'DELETE'});
++    const left = await (await fetch(`${BASE}/api/projects`)).json();
++    assert.equal(left.projects.length, 0, 'the server list is empty before the page is checked');
++    await page.goto({url: `${BASE}/#/projects`, timeout: 30000});
++    await page.evaluate(() => { location.hash = '#/projects'; });
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('.plate.empty')))) break; await sleep(250); }
++    const empty = await page.evaluate(() => {
++      const b = document.querySelector('.plate.empty [data-act="new-open"]');
++      if (!b) return null;
++      const r = b.getBoundingClientRect();
++      return {h: Math.round(r.height), l: Math.round(r.left), rr: Math.round(r.right), text: b.textContent.trim()};
++    });
++    assert.ok(empty, 'the empty state shows');
++    assert.ok(empty.h >= 44, 'the new-project button is 44px');
++    assert.ok(empty.l >= 0 && empty.rr <= 390, 'the new-project button is inside the viewport');
++    await page.evaluate(() => document.querySelector('.plate.empty [data-act="new-open"]').click());
++    await sleep(600);
++    assert.equal(await page.evaluate(() => location.hash), '#/editor', 'the button opens the editor');
++  } finally {
++    try { await browser?.close({silent: true}); } catch {}
++    srv.kill();
++  }
++});
