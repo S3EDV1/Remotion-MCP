@@ -69,6 +69,11 @@ test('two different projects render into two different folders without colliding
     assert.equal(props.timeline.scenes.length, t.ratio === '1x1' ? 3 : 2);
   }
   assert.notEqual(done[0].bytes, done[1].bytes, 'two different videos should not be byte-identical');
+  // the shared bundle cache is the one thing two concurrent renders could fight
+  // over, so neither render is allowed to use it
+  for (const t of done) {
+    assert.match(readFileSync(t.logPath, 'utf8'), /--bundle-cache=false/, `${t.id} must not share the bundle cache`);
+  }
 });
 
 test('a task whose worker died is stopped, never running and never done', () => {

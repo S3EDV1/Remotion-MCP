@@ -17,9 +17,13 @@ export function renderTask(task, {onProgress} = {}) {
   const propsPath = join(dir, 'props.json');
   const outPath = task.outputPath;
   const log = createWriteStream(task.logPath, {flags: 'a'});
+  // --bundle-cache=false on purpose: Remotion's bundle cache is a shared folder,
+  // and two renders started at the same time can read a half-written bundle from
+  // it. That is the real cause of the one-off failure in the two-concurrent-renders
+  // test, not timing. Bundling per render costs a few seconds and removes the race.
   const args = [
     'remotion', 'render', 'src/index.ts', compositionId(task.ratio), outPath,
-    `--props=${propsPath}`, '--codec=h264', '--overwrite',
+    `--props=${propsPath}`, '--codec=h264', '--overwrite', '--bundle-cache=false',
   ];
   const startedAt = Date.now();
   log.write(`\n$ npx ${args.join(' ')}\n`);
