@@ -33,6 +33,7 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
 }
 /* shell: the "..." menu, its items, and the toast */
 .top{position:relative}
+.top .s{font-size:1rem;line-height:1.3;color:var(--bone-2);white-space:nowrap}
 .morebtn{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;font-size:15px;cursor:pointer}
 .morebtn:hover{background:var(--panel)}
 .menu{position:absolute;inset-block-start:calc(100% + 4px);inset-inline-end:var(--size-3);z-index:20;min-inline-size:210px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-card);padding:var(--size-1);display:grid;gap:2px}
@@ -59,7 +60,7 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
 .errtext{color:var(--bad);font-size:12px;margin-block-start:4px}
 .banner{border:1px solid var(--line);border-radius:var(--r-ctl);padding:var(--size-3);background:var(--panel);font-weight:600}
 .banner.okb{border-color:var(--ok)}
-.banner.warnb{border-color:var(--warn)}
+.banner.warnb{border-color:var(--lamp)}
 .banner.err{border-color:var(--bad);background:var(--accent-deep)}
 .banner .problems{margin:6px 0 0;padding-inline-start:18px;font-weight:400;font-size:12.5px}
 .banner .problems code{font-family:var(--mono);color:var(--bad)}

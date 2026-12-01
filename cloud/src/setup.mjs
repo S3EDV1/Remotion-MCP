@@ -5,7 +5,9 @@ const bound = (b) => Boolean(b) && typeof b === 'object';
 
 export const MIN_PASSWORD = 16;
 
-export function setupReport(env, {mode = 'actions'} = {}) {
+// schema: what the live database actually has, when the caller could check it
+// ({runnerHeartbeat: boolean}). Omitted by callers that have no database to look at.
+export function setupReport(env, {mode = 'actions', schema = null} = {}) {
   const weak = has(env.APP_PASSWORD) && String(env.APP_PASSWORD).length < MIN_PASSWORD;
   const items = [
     {id: 'd1', label: 'Cloudflare D1 database (binding DB)', required: true, set: bound(env.DB),
@@ -23,6 +25,8 @@ export function setupReport(env, {mode = 'actions'} = {}) {
       how: 'wrangler secret put APP_PASSWORD (recommended), or set ALLOW_OPEN=true in wrangler.toml if you really want it open'},
     {id: 'password', label: `APP_PASSWORD (at least ${MIN_PASSWORD} characters)`, required: false, set: has(env.APP_PASSWORD) && !weak, weak,
       unlocks: 'protects your URL so strangers cannot read your projects or use your render minutes', how: `wrangler secret put APP_PASSWORD, ${MIN_PASSWORD} or more characters. Also add a Cloudflare rate-limiting rule on /api/login: this Worker keeps no lockout counter`},
+    {id: 'schema', label: 'schema.sql applied', required: true, set: schema ? schema.runnerHeartbeat !== false : true,
+      unlocks: 'the runner heartbeat and the tables the API writes to', how: 'npx wrangler d1 execute <database> --file cloud/schema.sql (safe to run again)'},
     {id: 'session-secret', label: 'SESSION_SECRET', required: false, set: has(env.SESSION_SECRET),
       unlocks: 'sessions are stateless: nothing on the server can end one. To sign every browser out, change APP_PASSWORD or SESSION_SECRET. Setting SESSION_SECRET lets you do that without changing the password', how: 'wrangler secret put SESSION_SECRET (any long random value)'},
     {id: 'ai', label: 'AI API keys', required: false, set: has(env.AI_API_KEY),
@@ -30,6 +34,7 @@ export function setupReport(env, {mode = 'actions'} = {}) {
   ];
   // a password that is set but too short is not a pass: say so, and hold renders back
   const warnings = [];
+  if (schema && schema.runnerHeartbeat === false) warnings.push('the database is missing the runner_heartbeat table: run the schema update (cloud/schema.sql, every statement is CREATE IF NOT EXISTS), or the runner heartbeat is dropped');
   if (weak) warnings.push(`APP_PASSWORD is shorter than ${MIN_PASSWORD} characters: choose a longer one`);
   if (has(env.APP_PASSWORD) && !has(env.SESSION_SECRET)) warnings.push('SESSION_SECRET is not set: sessions are stateless, so signing everyone out means changing APP_PASSWORD');
   const ready = items.filter((i) => i.required).every((i) => i.set) && !weak;

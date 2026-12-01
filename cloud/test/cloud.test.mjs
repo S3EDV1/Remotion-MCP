@@ -640,3 +640,17 @@ test('login refuses cross-site browser requests but still works from curl; setup
   const ok = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'a-long-enough-password', SESSION_SECRET: 's'});
   assert.ok(!ok.warnings.some((w) => /SESSION_SECRET|shorter/.test(w)));
 });
+
+test('setup says to run the schema update when the database is missing runner_heartbeat', async () => {
+  const env = mkEnv({APP_PASSWORD: 'a-long-enough-password', SESSION_SECRET: 's', RENDER_MODE: 'runner'});
+  const hdr = {'x-app-password': 'a-long-enough-password'};
+  let body = await (await call(env, '/api/setup', {headers: hdr})).json();
+  assert.equal(body.items.find((i) => i.id === 'schema').status, 'set', 'a fresh schema has the table');
+  assert.ok(!body.warnings.some((w) => /schema update/.test(w)));
+  await env.DB.prepare('DROP TABLE runner_heartbeat').run();
+  body = await (await call(env, '/api/setup', {headers: hdr})).json();
+  assert.equal(body.items.find((i) => i.id === 'schema').status, 'missing');
+  assert.ok(body.warnings.some((w) => /schema update/.test(w)), 'the warning names the schema update');
+  const h = await (await call(env, '/api/health')).json();
+  assert.equal(h.runner.online, false);
+});

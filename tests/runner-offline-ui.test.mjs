@@ -42,11 +42,28 @@ test('runner-offline state in the editor, from the Worker health flag', {timeout
       await page.goto({url: `http://127.0.0.1:${PORT}/#/tasks`, timeout: 30000});
       await page.evaluate(() => { location.hash = '#/tasks'; });
       await sleep(1800);
-      return page.evaluate(() => ({text: document.body.innerText, lamp: document.querySelector('header.top .s')?.textContent || ''}));
+      return page.evaluate(() => {
+        const b = document.querySelector('.banner');
+        const cs = b ? getComputedStyle(b) : null;
+        const lampEl = document.querySelector('header.top .s');
+        return {
+          text: document.body.innerText,
+          lamp: lampEl?.textContent || '',
+          lampSize: lampEl ? parseFloat(getComputedStyle(lampEl).fontSize) : 0,
+          border: cs ? cs.borderTopColor : '',
+          yellow: getComputedStyle(document.documentElement).getPropertyValue('--lamp').trim(),
+          banner: b ? b.textContent : '',
+        };
+      });
     };
     const off = await read({mode: 'runner', runner: {online: false, lastSeenAt: new Date(Date.now() - 600000).toISOString(), known: true}});
     assert.ok(off.lamp.includes('الرنر مش متصل'), `lamp says the runner is offline (${off.lamp})`);
     assert.ok(off.text.includes('الرنر على جهازك مش متصل'), 'the tasks page explains runs wait');
+    const hex = (rgb) => '#' + rgb.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+    assert.equal(hex(off.border), off.yellow.toLowerCase(), `offline: the banner border is the warning yellow (${off.border} vs ${off.yellow})`);
+    assert.ok(off.lampSize >= 14, `the lamp label is ${off.lampSize}px, needs to be readable`);
+    assert.ok(!off.banner.includes('http://'), `the banner shows the host, not the full url (${off.banner})`);
+    assert.ok(off.banner.includes('127.0.0.1:4413'), 'the host is still named');
     const never = await read({mode: 'runner', runner: {online: false, lastSeenAt: null, known: true}});
     assert.ok(never.text.includes('لسه مفيش رنر اتصل'), 'never connected is its own message');
     const on = await read({mode: 'runner', runner: {online: true, lastSeenAt: new Date().toISOString(), known: true}});

@@ -28,6 +28,8 @@ function saveCloud(cfg) {
   try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
 }
 const cloudOn = () => Boolean(S.cloud.url);
+// the host is what a person recognises; the full url belongs in Settings, not in a banner
+const hostOf = (u) => { try { return new URL(u).host; } catch { return String(u || ''); } };
 // What the Worker says about the runner on the owner's machine: 'na' when this deployment does not
 // use one (or health is not known), otherwise online, offline, or never (no ping ever arrived).
 function runnerState(h) {
@@ -529,7 +531,7 @@ function tasksPage() {
   const bannerCls = cloudOn() ? (!S.health?.ok ? 'note' : rs === 'offline' || rs === 'never' ? 'warnb' : 'okb') : (w.alive ? 'okb' : 'note');
   const wtxt = cloudOn()
     ? (S.health?.ok
-        ? `${L('b.cloudOn', {url: S.cloud.url})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}${runnerNote}`
+        ? `${L('b.cloudOn', {url: hostOf(S.cloud.url)})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}${runnerNote}`
         : L('b.cloudOff'))
     : (w.alive ? L('b.workerOn', {pid: w.pid}) : L('b.workerOff'));
 

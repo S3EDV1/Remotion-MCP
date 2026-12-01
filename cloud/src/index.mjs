@@ -439,6 +439,14 @@ async function touchRunner(env) {
     await env.DB.prepare('INSERT INTO runner_heartbeat (id, seen_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at').bind(now()).run();
   } catch { /* a database that has not run the new schema yet: the ping is dropped, nothing else breaks */ }
 }
+// Which tables this database actually has. Only used to tell the owner to run the schema update.
+async function schemaState(env) {
+  try {
+    const row = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='runner_heartbeat'").first();
+    return {runnerHeartbeat: Boolean(row)};
+  } catch { return null; }
+}
+
 async function runnerStatus(env, nowMs = Date.now()) {
   if (renderMode(env) !== 'runner') return null;
   let row = null;
@@ -578,7 +586,7 @@ export default {
     }
 
     if (path === '/api/setup') {
-      const report = setupReport(env, {mode: renderMode(env)});
+      const report = setupReport(env, {mode: renderMode(env), schema: await schemaState(env)});
       const lim = limits(env);
       return json({ok: true, ...report, renderReady: report.ready && gateMode(env) !== 'closed'});
     }
