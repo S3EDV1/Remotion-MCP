@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>مونتاج — الدخول</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+<style>
+  :root{--ink:#121311;--char:#191B1A;--steel:#6E7370;--bone:#D8CBB4;--oxide:#B23A2E;--lit:#E05A4B;--lamp:#E8B15C}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(120% 90% at 50% 0%,#241412 0%,#121311 60%);color:var(--bone);font-family:Cairo,system-ui,sans-serif}
+  .card{width:min(380px,92vw);background:rgba(18,19,17,.96);border-radius:16px;padding:22px;box-shadow:inset 0 0 0 1px rgba(110,115,112,.32),0 24px 60px #000b;display:grid;gap:8px;justify-items:stretch}
+  h1{font-size:20px;margin:0 0 4px;font-weight:900}
+  p.sub{margin:0 0 16px;font-size:12px;color:var(--steel)}
+  label{display:block;font-size:11px;color:var(--steel);margin-bottom:6px}
+  input{width:100%;min-height:44px;border:0;border-radius:10px;background:var(--ink);color:var(--bone);padding:0 12px;font:600 14px Cairo,system-ui;box-shadow:inset 0 0 0 1px rgba(110,115,112,.35);direction:ltr;text-align:left}
+  button{width:100%;min-height:44px;margin-top:14px;border:0;border-radius:10px;background:var(--oxide);color:#fff;font:700 14px Cairo,system-ui;cursor:pointer}
+  button:disabled{opacity:.6}
+  .err{min-height:18px;margin-top:10px;font-size:12px;color:var(--lit)}
+  .note{font-size:11px;line-height:1.7;color:var(--steel)}
+h1,p.sub,label,.err,.note{width:100%}
+.card>*{min-width:0}
+</style>
+</head>
+<body>
+<form class="card" id="f">
+  <h1>مونتاج</h1>
+  <p class="sub">طاولة مونتاج الفيلم · دخول</p>
+  <label for="pw">كلمة السر</label>
+  <input id="pw" type="password" autocomplete="current-password" required autofocus>
+  <button id="go" type="submit">دخول</button>
+  <div class="err" id="err"></div>
+  <div class="note">الحماية مفعّلة على كل مسارات الـAPI. لو نسيت كلمة السر، غيّر APP_PASSWORD على جهازك وأعد التشغيل.</div>
+</form>
+<script type="module">
+  import {STRINGS} from '/i18n.js';
+  const LANG=(()=>{try{return localStorage.getItem('montaj.lang')||'ar'}catch(_){return 'ar'}})();
+  const T=(k,f)=>(STRINGS[LANG]&&STRINGS[LANG][k])||(STRINGS.ar&&STRINGS.ar[k])||f||k;
+  document.documentElement.lang=LANG;document.documentElement.dir=LANG==='en'?'ltr':'rtl';
+  document.title=T('login.title','مونتاج — الدخول');
+  document.querySelector('h1').textContent=T('app.name','مونتاج');
+  document.querySelector('p.sub').textContent=T('login.sub','طاولة مونتاج الفيلم · دخول');
+  document.querySelector('label').textContent=T('login.password','كلمة السر');
+  document.getElementById('go').textContent=T('login.enter','دخول');
+  document.querySelector('.note').textContent=T('login.note','الحماية مفعّلة على كل مسارات الـAPI.');
+  const f=document.getElementById('f'),err=document.getElementById('err'),go=document.getElementById('go');
+  f.addEventListener('submit',async(e)=>{
+    e.preventDefault();err.textContent='';go.disabled=true;
+    try{
+      const r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value})});
+      const j=await r.json().catch(()=>({}));
+      if(r.ok&&j.ok){location.href='/canvas/';return}
+      err.textContent=T('login.wrong','كلمة السر غلط. جرّب تاني.');
+    }catch(_){err.textContent=T('login.offline','السيرفر مش راد.')}
+    go.disabled=false;
+  });
+</script>
+</body>
+</html>

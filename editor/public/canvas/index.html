@@ -157,6 +157,8 @@ body.mob #toast{bottom:140px}
 #mcpsheet .cfg{display:block;width:100%;margin:0;border:0;resize:none;direction:ltr;text-align:left;font:400 11px/1.7 var(--mono);color:var(--bone);background:var(--ink);padding:10px 12px;border-radius:8px;box-shadow:inset 0 0 0 1px rgba(110,115,112,.3);white-space:pre-wrap;word-break:break-all;overflow-y:auto;overflow-x:hidden;max-height:none;user-select:text}
 #mcpdone{color:var(--lamp);font:600 11px var(--ui);letter-spacing:0;line-height:1.6}
 #mcpdone.warn{color:var(--lit)}
+#top button.ghost{min-height:44px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--steel);font:700 12px var(--ui);cursor:pointer;box-shadow:inset 0 0 0 1px rgba(110,115,112,.35);flex:none}
+#top button.ghost:hover{color:var(--bone)}
 .node .tbadge{font-size:9px;color:var(--steel);border:1px solid rgba(110,115,112,.42);border-radius:4px;padding:0 4px;flex:none;white-space:nowrap}
 #insp .note{font:600 11px/1.7 var(--ui);color:var(--steel);letter-spacing:0;overflow-wrap:anywhere}
 #mcpsheet .cfg::-webkit-scrollbar{width:6px}
@@ -206,7 +208,7 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <div id="meter">JS 0.00 ms</div>
 <button id="mcpbtn" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
 <button id="phone" title="معاينة الهاتف">هاتف</button>
-<button id="savebtn" title="حفظ المشروع">حفظ</button>
+<button id="savebtn" class="ghost" title="حفظ المشروع">حفظ</button>
 <button id="go">ولّد</button>
 </div>
 <div id="toast" class="ui"></div>
@@ -257,6 +259,30 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <script type="module">import {STRINGS} from '/i18n.js';
 const LANG=(()=>{try{return localStorage.getItem('montaj.lang')||'ar'}catch(_){return 'ar'}})();
 const T=(k,f)=>(STRINGS[LANG]&&STRINGS[LANG][k])||(STRINGS.ar&&STRINGS.ar[k])||f||k;
+// every chrome string comes from i18n.js; no hardcoded Arabic in the shell
+function applyI18n(){
+  const set=(sel,key)=>{const e=document.querySelector(sel);if(e)e.textContent=T(key,e.textContent)};
+  set('#savebtn','canvas.save');set('#go','canvas.generate');set('#phone','canvas.phone');
+  set('#mcpbtn span','canvas.copy');
+  [['fit','fit'],['edit','edit'],['render','render'],['agent','agent']].forEach(([v,k])=>set('#stseg button[data-s="'+v+'"]','canvas.state.'+k));
+  [['h','h'],['v','v']].forEach(([v,k])=>set('#laneseg button[data-l="'+v+'"]','canvas.lane.'+k));
+  [['full','full'],['light','light'],['off','off']].forEach(([v,k])=>set('#mseg button[data-m="'+v+'"]','canvas.motion.'+k));
+  set('#ilbl','canvas.field.text');set('#irun','canvas.node.run');set('#ierr','canvas.node.err');
+  set('#fstype label','canvas.field.sceneType');set('#fsrc label','canvas.field.source');
+  set('#fvoice label','canvas.field.voice');set('#flic label','canvas.field.licence');
+  set('#srcseg button[data-v="upload"]','canvas.source.upload');set('#srcseg button[data-v="tts"]','canvas.source.tts');
+  set('#mcpsheet .ih b','canvas.mcp.title');set('#mcpsheet .chip','canvas.mcp.chip');
+  set('#mcpcopy','canvas.mcp.copy');set('#mcpclose','canvas.mcp.close');
+  set('#mtitle','canvas.monitor');set('#picker b','canvas.picker');
+  const sts=document.querySelectorAll('#mcpsheet .st');
+  if(sts[0])sts[0].textContent=T('canvas.mcp.endpoint',sts[0].textContent);
+  if(sts[1])sts[1].textContent=T('canvas.mcp.hint',sts[1].textContent);
+  const dur=document.querySelector('#irange')&&document.querySelector('#irange').previousElementSibling;
+  if(dur&&dur.firstChild)dur.firstChild.textContent=T('canvas.field.duration','المدة')+': ';
+  const prev=document.querySelector('#iprev')&&document.querySelector('#iprev').previousElementSibling;
+  if(prev&&prev.tagName==='LABEL')prev.textContent=T('canvas.field.preview','معاينة');
+}
+applyI18n();
 (()=>{
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],B=document.body,Q=new URLSearchParams(location.search);
 const stage=$('#stage'),cv=$('#gl');
@@ -677,12 +703,14 @@ function timelineFromNodes(){
 }
 async function boot(){
   try{
-    const st=await (await fetch('/api/state')).json();
+    const stR=await fetch('/api/state');if(gate401(stR))return;
+    const st=await stR.json();
     const list=(st&&st.projects)||[];
     const want=Q.get('project');
     const pid=want||(list[0]&&list[0].id);
     if(!pid){$('#projline').textContent=T('canvas.no_project','لا مشروع');return}
-    const pr=await (await fetch('/api/projects/'+encodeURIComponent(pid))).json();
+    const prR=await fetch('/api/projects/'+encodeURIComponent(pid));if(gate401(prR))return;
+    const pr=await prR.json();
     const proj=pr&&pr.project;
     if(!proj){$('#projline').textContent=T('canvas.no_project','لا مشروع');return}
     PID=proj.id||pid;
@@ -694,14 +722,15 @@ async function boot(){
     window.__boot={ok:true,project:PID,nodes:count};
   }catch(e){console.warn('boot',e);window.__boot={ok:false,error:String((e&&e.message)||e)}}
 }
+function gate401(r){if(r&&r.status===401){location.href='/login.html';return true}return false}
 $('#savebtn').onclick=async()=>{
   const tl=timelineFromNodes();if(!tl||!PID)return;
   try{
     const r=await fetch('/api/projects',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:PID,name:(tl.meta&&tl.meta.title)||PID,timeline:tl})});
     const j=await r.json();
-    showToast(r.ok&&j.ok?'تم الحفظ':'فشل الحفظ: '+((j&&j.error&&j.error.code)||r.status));
+    showToast(r.ok&&j.ok?T('canvas.saved','تم الحفظ'):T('canvas.save_failed','فشل الحفظ')+': '+((j&&j.error&&j.error.code)||r.status));
     window.__save={ok:!!(r.ok&&j.ok),status:r.status,problems:j.problems||[]};
-  }catch(e){showToast('فشل الحفظ');window.__save={ok:false,error:String((e&&e.message)||e)}}
+  }catch(e){showToast(T('canvas.save_failed','فشل الحفظ'));window.__save={ok:false,error:String((e&&e.message)||e)}}
 };
 boot();
 window.__app={get zoom(){return zoom},get pan(){return[panX,panY]},get sel(){return sel},get nodes(){return NODES.length},get lane(){return lane},get mode(){return mode},
