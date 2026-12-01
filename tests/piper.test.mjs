@@ -7,7 +7,8 @@ import {createHash} from 'node:crypto';
 import {chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {VOICES, EXCLUDED_VOICES, PiperError, engineStatus, licenceRecord, piperStatus, synthesize, voiceStatus, wavInfo, writeSidecar} from '../core/piper.mjs';
+import {createServer} from 'node:http';
+import {VOICES, EXCLUDED_VOICES, PiperError, downloadVoice, engineStatus, licenceRecord, piperStatus, synthesize, voiceStatus, wavInfo, writeSidecar} from '../core/piper.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'piper-test-'));
 
@@ -48,7 +49,7 @@ const fakeVoice = (modelBytes) => {
   const model = join(dir, name);
   writeFileSync(model, modelBytes);
   writeFileSync(join(dir, `${name}.json`), '{}');
-  return {voices: {'fake-voice': {file: name, config: `${name}.json`, sha256: createHash('sha256').update(modelBytes).digest('hex'), bytes: modelBytes.length, lang: 'ar', label: 'fake', licence: 'CC BY 4.0', attribution: 'fake voice (CC BY 4.0) · Piper (GPL-3.0-or-later)', minEngine: '1.5.0', url: ''}}, model};
+  return {voices: {'fake-voice': {file: name, config: `${name}.json`, dataset: {name: 'FakeSet', url: 'https://example.test/fakeset'}, licenceUrl: 'https://creativecommons.org/licenses/by/4.0/', sha256: createHash('sha256').update(modelBytes).digest('hex'), bytes: modelBytes.length, lang: 'ar', label: 'fake', licence: 'CC BY 4.0', attribution: 'fake voice (CC BY 4.0) · Piper (GPL-3.0-or-later)', minEngine: '1.5.0', url: ''}}, model};
 };
 
 process.env.RMCP_PIPER_BIN = fakeEngine;
@@ -109,6 +110,9 @@ test('a real WAV comes back with its duration read from the file, and a licence 
   assert.equal(r.engine.kind, 'binary');
   const rec = licenceRecord(r);
   assert.equal(rec.engineLicence, 'GPL-3.0-or-later');
+  assert.equal(rec.dataset.url, 'https://example.test/fakeset', 'the sidecar names the dataset');
+  assert.equal(rec.licenceUrl, 'https://creativecommons.org/licenses/by/4.0/', 'and the licence url');
+  assert.match(rec.attribution, /fake voice/);
   assert.equal(rec.voice, 'fake-voice');
   assert.equal(rec.audioSha256, r.sha256);
   assert.equal(rec.textSha256, createHash('sha256').update(r.text).digest('hex'));
@@ -155,4 +159,47 @@ test('the real engine, when this machine has one (RMCP_PIPER_REAL=1)', {skip: pr
   assert.ok(r.durationSec > 1 && r.durationSec < 15, `duration ${r.durationSec}`);
   assert.equal(r.sampleRate, 22050);
   assert.match(r.engine.version, /1\./);
+});
+
+test('the shipped attribution credits the dataset, not just the licence', () => {
+  const v = VOICES['ar_JO-clartts-medium'];
+  assert.match(v.attribution, /ClArTTS dataset/);
+  assert.match(v.attribution, /https:\/\/www\.clartts\.com\//);
+  assert.match(v.attribution, /CC BY 4\.0/);
+  assert.match(v.attribution, /GPL-3\.0-or-later/);
+  assert.equal(v.licenceUrl, 'https://creativecommons.org/licenses/by/4.0/');
+  assert.match(v.cardUrl, /MODEL_CARD$/);
+  assert.match(EXCLUDED_VOICES['ar_JO-kareem-medium'], /See URL/);
+  assert.match(EXCLUDED_VOICES['ar_JO-kareem-medium'], /lessac/);
+});
+
+test('downloadVoice fetches the model, its config and the MODEL_CARD, and checks the checksum', async () => {
+  const modelBytes = Buffer.from('a stand-in model for the download test');
+  const sha = createHash('sha256').update(modelBytes).digest('hex');
+  const served = new Map([
+    ['/model', modelBytes],
+    ['/model.json', Buffer.from('{}')],
+    ['/MODEL_CARD', Buffer.from('# Model card for the test voice')],
+  ]);
+  const srv = createServer((req, res) => {
+    const b = served.get(req.url);
+    if (!b) { res.writeHead(404); return res.end(); }
+    res.end(b);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  srv.unref();
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const voices = {'test-voice': {file: 'test.onnx', config: 'test.onnx.json', bytes: modelBytes.length, sha256: sha, licence: 'CC BY 4.0', licenceUrl: 'https://creativecommons.org/licenses/by/4.0/', dataset: {name: 'D', url: 'https://example.test/'}, attribution: 'a', minEngine: '1.5.0', url: `${base}/model`, cardUrl: `${base}/MODEL_CARD`}};
+  const out = join(dir, 'dl');
+  const r = await downloadVoice({voiceId: 'test-voice', dir: out, voices});
+  assert.equal(r.ok, true);
+  assert.ok(existsSync(join(out, 'test.onnx')));
+  assert.ok(existsSync(join(out, 'test.onnx.json')));
+  assert.ok(existsSync(join(out, 'MODEL_CARD')), 'the model card is kept next to the voice');
+  assert.equal(readFileSync(join(out, 'MODEL_CARD'), 'utf8'), '# Model card for the test voice');
+  const badVoices = {'test-voice': {...voices['test-voice'], sha256: 'f'.repeat(64)}};
+  await assert.rejects(downloadVoice({voiceId: 'test-voice', dir: join(dir, 'dl2'), voices: badVoices}), (e) => e.code === 'PIPER_MODEL_BAD_SHA');
+  assert.equal(existsSync(join(dir, 'dl2', 'test.onnx')), false);
+  srv.closeAllConnections?.();
+  srv.close();
 });

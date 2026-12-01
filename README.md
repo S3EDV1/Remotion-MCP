@@ -168,5 +168,12 @@ engine is a Python package installed at runtime and the voice is a model file do
   `PIPER_MODEL_INCOMPLETE` (the `.json` beside the model is required), `PIPER_MODEL_BAD_SHA`,
   `PIPER_TEXT_EMPTY`, `PIPER_TEXT_TOO_LONG`, `PIPER_FAILED`.
 
+**Licensing, plainly.** This repo does not distribute Piper. The engine is installed at runtime and runs as
+a separate process, which is how a GPL program is used without the MIT project becoming GPL. The voice is
+CC BY 4.0: credit the voice, the ClArTTS dataset (https://www.clartts.com/) and the licence
+(https://creativecommons.org/licenses/by/4.0/), which `npm run tts` records in the sidecar next to the WAV.
+Whether audio generated from a model trained on recordings can be used commercially is not settled by
+either licence; the Piper project says as much. This is a description of the licences, not legal advice.
+
 The node is registered as `tts-piper` with status `implemented`: the audio it produces is real, but no
 render consumes it yet, so it is not `tested`.
