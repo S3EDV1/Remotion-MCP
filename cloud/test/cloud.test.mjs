@@ -583,3 +583,42 @@ test('retention re-checks before deleting: a run that claims the snapshot after 
   assert.ok(env.BUCKET._m.has(s.key), 'the object is still there');
   assert.ok(await real.prepare('SELECT id FROM snapshots WHERE id = ?').bind(s.snp).first(), 'and so is the row');
 });
+
+// ---- runner heartbeat: the editor can say "runner offline"
+test('runner heartbeat: signed and fresh only; health shows never, online, then offline', async () => {
+  const env = mkEnv({RENDER_MODE: 'runner'});
+  const health = async () => (await (await call(env, '/api/health')).json());
+  let h = await health();
+  assert.equal(h.mode, 'runner');
+  assert.deepEqual([h.runner.online, h.runner.lastSeenAt], [false, null], 'no ping yet: never seen');
+  const ping = (ts, sig) => call(env, '/api/runner/heartbeat', {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': sig}});
+  const t = Date.now();
+  assert.equal((await ping(t, 'bad')).status, 401, 'unsigned ping refused');
+  assert.equal((await ping(0, await sign('cb-secret', 'heartbeat:0'))).status, 400, 'a missing or old time is refused');
+  assert.equal((await ping(t, await sign('wrong-secret', `heartbeat:${t}`))).status, 401);
+  assert.equal((await ping(t, await sign('cb-secret', `claim:${t}`))).status, 401, 'a claim signature is not a heartbeat signature');
+  assert.equal((await health()).runner.online, false, 'refused pings change nothing');
+  assert.equal((await ping(t, await sign('cb-secret', `heartbeat:${t}`))).status, 200);
+  h = await health();
+  assert.equal(h.runner.online, true);
+  assert.ok(h.runner.lastSeenAt);
+  // 2 minutes later with no ping: offline, with the last time it was seen
+  await env.DB.prepare('UPDATE runner_heartbeat SET seen_at = ? WHERE id = 1').bind(new Date(Date.now() - 120000).toISOString()).run();
+  h = await health();
+  assert.equal(h.runner.online, false);
+  assert.ok(h.runner.lastSeenAt, 'the last time it was seen is still reported');
+  // a claim counts as a sign of life too
+  await env.DB.prepare('UPDATE runner_heartbeat SET seen_at = ? WHERE id = 1').bind(new Date(Date.now() - 120000).toISOString()).run();
+  const t2 = Date.now();
+  await call(env, '/api/runner/claim', {method: 'POST', headers: {'x-ts': String(t2), 'x-signature': await sign('cb-secret', `claim:${t2}`)}});
+  assert.equal((await health()).runner.online, true);
+});
+
+test('runner heartbeat works on a closed gate, and actions mode reports no runner', async () => {
+  const closed = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', RENDER_MODE: 'runner'};
+  const t = Date.now();
+  const r = await call(closed, '/api/runner/heartbeat', {method: 'POST', headers: {'x-ts': String(t), 'x-signature': await sign('cb-secret', `heartbeat:${t}`)}});
+  assert.equal(r.status, 200, 'the signed runner route does not use the gate');
+  const actions = mkEnv();
+  assert.equal((await (await call(actions, '/api/health')).json()).runner, null);
+});

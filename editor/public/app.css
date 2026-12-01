@@ -59,6 +59,7 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
 .errtext{color:var(--bad);font-size:12px;margin-block-start:4px}
 .banner{border:1px solid var(--line);border-radius:var(--r-ctl);padding:var(--size-3);background:var(--panel);font-weight:600}
 .banner.okb{border-color:var(--ok)}
+.banner.warnb{border-color:var(--warn)}
 .banner.err{border-color:var(--bad);background:var(--accent-deep)}
 .banner .problems{margin:6px 0 0;padding-inline-start:18px;font-weight:400;font-size:12.5px}
 .banner .problems code{font-family:var(--mono);color:var(--bad)}

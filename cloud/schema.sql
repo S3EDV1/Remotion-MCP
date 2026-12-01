@@ -49,3 +49,10 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, created_at);
+
+-- last time the runner on the owner's machine said it is alive (one row). Re-run this file on an
+-- existing database to add it: every statement is CREATE IF NOT EXISTS.
+CREATE TABLE IF NOT EXISTS runner_heartbeat (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  seen_at TEXT NOT NULL
+);

@@ -37,6 +37,13 @@ async function report(runId, body) {
   return r.ok;
 }
 
+// Tell the Worker we are alive. Fire and forget: a missed ping only makes the editor say
+// "runner offline" a little early; it never stops a render.
+async function ping() {
+  const ts = Date.now();
+  try { await fetch(`${base}/api/runner/heartbeat`, {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': hmac(`heartbeat:${ts}`)}}); } catch { /* offline: try again next time */ }
+}
+
 async function claimNext() {
   const ts = Date.now();
   const r = await fetch(`${base}/api/runner/claim`, {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': hmac(`claim:${ts}`)}});
@@ -95,6 +102,14 @@ const loopSeconds = loopArg > -1 ? Math.max(5, Number(process.argv[loopArg + 1])
 if (RUN_ID) {
   const ok = await renderRun(RUN_ID);
   process.exit(ok ? 0 : 1);
+}
+
+let beat = null;
+if (loopSeconds) {
+  // every 30 seconds, also while a long render is running
+  beat = setInterval(ping, 30000);
+  beat.unref?.();
+  await ping();
 }
 
 do {

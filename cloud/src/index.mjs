@@ -431,6 +431,33 @@ async function runnerUpload(request, env, url) {
 // A runner that is not GitHub Actions (a VPS, a laptop, cron) asks for the next
 // queued run instead of being handed one. The claim is a conditional update, so
 // two runners cannot both take the same run.
+// The runner says it is alive: a signed ping, kept as one row. Health reads it so the editor can
+// say "your runner is offline" instead of leaving runs queued with no explanation.
+export const RUNNER_ONLINE_SEC = 90;
+async function touchRunner(env) {
+  try {
+    await env.DB.prepare('INSERT INTO runner_heartbeat (id, seen_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at').bind(now()).run();
+  } catch { /* a database that has not run the new schema yet: the ping is dropped, nothing else breaks */ }
+}
+async function runnerStatus(env, nowMs = Date.now()) {
+  if (renderMode(env) !== 'runner') return null;
+  let row = null;
+  try { row = await env.DB.prepare('SELECT seen_at FROM runner_heartbeat WHERE id = 1').first(); } catch { return {online: false, lastSeenAt: null, known: false}; }
+  const seen = row?.seen_at ? Date.parse(row.seen_at) : NaN;
+  const online = Number.isFinite(seen) && nowMs - seen <= RUNNER_ONLINE_SEC * 1000;
+  return {online, lastSeenAt: Number.isFinite(seen) ? row.seen_at : null, known: true, staleAfterSec: RUNNER_ONLINE_SEC};
+}
+async function runnerHeartbeat(request, env) {
+  const lim = limits(env);
+  const ts = Number(request.headers.get('x-ts') || 0);
+  if (!Number.isFinite(ts) || !ts || Math.abs(Date.now() - ts) > lim.callbackWindowSec * 1000) {
+    return bad('a fresh x-ts header is required', 400, {code: 'STALE_PING'});
+  }
+  if (!(await runnerAuth(request, env, `heartbeat:${ts}`))) return bad('bad signature', 401);
+  await touchRunner(env);
+  return json({ok: true});
+}
+
 async function runnerClaim(request, env) {
   const lim = limits(env);
   const ts = Number(request.headers.get('x-ts') || 0);
@@ -438,6 +465,7 @@ async function runnerClaim(request, env) {
     return bad('a fresh x-ts header is required', 400, {code: 'STALE_CLAIM'});
   }
   if (!(await runnerAuth(request, env, `claim:${ts}`))) return bad('bad signature', 401);
+  await touchRunner(env); // a claim is also proof the runner is alive
   const next = await env.DB.prepare(`SELECT id, ratio, project_id FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1`).first();
   if (!next) return json({ok: true, run: null});
   const claim = await env.DB.prepare(`UPDATE runs SET status='dispatched', dispatch='claimed-by-runner', updated_at=? WHERE id=? AND status='queued'`)
@@ -512,10 +540,11 @@ export default {
 
     // mcp: false is a capability flag, not a failure: this Worker has no MCP surface yet,
     // so the editor shows "not available on this host" instead of a broken tool list.
-    if (path === '/api/health') return json({ok: true, gate: gateMode(env) === 'password', gateMode: gateMode(env), mode: renderMode(env), caps: publicLimits(env), mcp: false});
+    if (path === '/api/health') return json({ok: true, gate: gateMode(env) === 'password', gateMode: gateMode(env), mode: renderMode(env), runner: await runnerStatus(env), caps: publicLimits(env), mcp: false});
     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
     if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);
+    if (path === '/api/runner/heartbeat' && method === 'POST') return runnerHeartbeat(request, env);
 
     // The one and only access check. Closed unless APP_PASSWORD or ALLOW_OPEN=true is set:
     // a Worker that was deployed without either answers nothing, instead of everything.

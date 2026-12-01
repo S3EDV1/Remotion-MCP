@@ -28,6 +28,14 @@ function saveCloud(cfg) {
   try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
 }
 const cloudOn = () => Boolean(S.cloud.url);
+// What the Worker says about the runner on the owner's machine: 'na' when this deployment does not
+// use one (or health is not known), otherwise online, offline, or never (no ping ever arrived).
+function runnerState(h) {
+  const r = h?.ok && h.mode === 'runner' ? h.runner : null;
+  if (!r) return 'na';
+  if (r.online) return 'online';
+  return r.lastSeenAt ? 'offline' : 'never';
+}
 const fmtClock = (iso) => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso || '').slice(11, 19);
@@ -262,9 +270,10 @@ function topBar() {
   const cloud = cloudOn();
   const cloudOk = cloud && S.health?.ok;
   const up = cloud ? cloudOk : w.alive;
-  const lampCls = up ? (busy ? 'lamp warn' : 'lamp ok') : 'lamp';
+  const lampCls = up ? (busy || (cloud && ['offline', 'never'].includes(runnerState(S.health))) ? 'lamp warn' : 'lamp ok') : 'lamp';
+  const rs = cloud ? runnerState(S.health) : 'na';
   const lampTxt = cloud
-    ? (cloudOk ? (busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
+    ? (cloudOk ? (rs === 'offline' || rs === 'never' ? t('lamp.runner.off') : busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
     : (w.alive ? (busy ? t('lamp.worker.busy') : t('lamp.worker.on')) : t('lamp.worker.off'));
   const menu = S.menu
     ? `<div class="menu" id="appMenu" role="menu">
@@ -515,9 +524,12 @@ function projectsPage() {
 const stateLabel = (s) => t(`state.${s}`);
 function tasksPage() {
   const w = S.worker;
+  const rs = cloudOn() ? runnerState(S.health) : 'na';
+  const runnerNote = rs === 'offline' ? ' ' + L('b.runnerOff', {when: fmtClock(S.health.runner.lastSeenAt)}) : rs === 'never' ? ' ' + L('b.runnerNever') : '';
+  const bannerCls = cloudOn() ? (!S.health?.ok ? 'note' : rs === 'offline' || rs === 'never' ? 'warnb' : 'okb') : (w.alive ? 'okb' : 'note');
   const wtxt = cloudOn()
     ? (S.health?.ok
-        ? `${L('b.cloudOn', {url: S.cloud.url})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}`
+        ? `${L('b.cloudOn', {url: S.cloud.url})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}${runnerNote}`
         : L('b.cloudOff'))
     : (w.alive ? L('b.workerOn', {pid: w.pid}) : L('b.workerOff'));
 
@@ -556,7 +568,7 @@ function tasksPage() {
       ${!t.videoUrl && t.hasVideo ? (S.blobs[t.id] ? `<video class="player" controls preload="metadata" src="${S.blobs[t.id]}"></video>` : `<button class="btn ghost small" data-video="${t.id}">${L('btn.video')}</button>`) : ''}
     </div>`).join('') : `<div class="card"><div class="grow">${L('tk.none')}</div></div>`;
 
-  return `<div class="page"><h2>${L('page.tasks')}</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
+  return `<div class="page"><h2>${L('page.tasks')}</h2><div class="banner ${bannerCls}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
 }
 
 // ---------- setup checklist (cloud) ----------
