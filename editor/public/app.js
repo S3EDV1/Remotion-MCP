@@ -100,9 +100,16 @@ const S = {
   session: null,
   mcp: null,
   confirm: null,
+  pmenu: null,
 };
 
-window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; S.menu = false; render(); });
+window.addEventListener('hashchange', () => {
+  S.route = location.hash.replace('#', '') || '/home';
+  S.msg = null; S.menu = false; S.pmenu = null;
+  render();
+  // the projects page is a list of what is on disk, so it re-reads when it opens
+  if (S.route === '/projects') refreshState().then(render);
+});
 
 // A cloud run is shown as a task so the run log keeps one shape in both modes.
 // Nothing is invented: a run without video bytes in R2 has no video here.
@@ -206,9 +213,11 @@ async function doLogout() {
 // One dialog for every destructive action: bottom sheet on a phone, centred card
 // on a wider screen, flat scrim (no blur), focus starts on Cancel, Esc cancels,
 // and Tab stays inside. Nothing destructive happens until the second button.
-function askConfirm({title, body, ok, danger = false, run}) {
-  S.confirm = {title, body, ok, danger, run};
+function askConfirm({title, body, ok, danger = false, field = null, run}) {
+  S.confirm = {title, body, ok, danger, field, run};
   render();
+  const f = document.querySelector('.cdlg input');
+  if (f) { f.focus(); if (f.select) f.select(); return; }
   const c = document.querySelector('.cdlg [data-cd="cancel"]');
   if (c) c.focus();
 }
@@ -223,7 +232,8 @@ function confirmHtml() {
   <div class="scrim" data-cd="cancel"></div>
   <div class="cdlg" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
     <h4 id="cdTitle">${esc(c.title)}</h4>
-    <p id="cdBody">${esc(c.body)}</p>
+    ${c.body ? `<p id="cdBody">${esc(c.body)}</p>` : ''}
+    ${c.field ? `<label class="cdfield"><span>${esc(c.field.label)}</span><input type="text" maxlength="120" value="${esc(c.field.value || '')}"></label>` : ''}
     <div class="cdrow">
       <button class="btn ghost" data-cd="cancel">${L('cf.cancel')}</button>
       <button class="btn ${c.danger ? 'danger-solid' : ''}" data-cd="ok">${esc(c.ok)}</button>
@@ -479,11 +489,22 @@ function homePage() {
 
 function projectsPage() {
   const list = S.projects.length ? S.projects.map((p) => `
-    <div class="card runnode">
+    <div class="card runnode prow">
       <span class="nodechip">PRJ · ${esc(String(p.id).slice(-4))}</span>
       <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes != null ? L('pl.scenes', {n: p.scenes}) : L('pl.runs', {n: p.runs || 0})} · ${L('pl.last')} ${esc(fmtWhen(p.updatedAt))}</div></div>
       <button class="btn ghost small" data-open="${p.id}">${t('btn.open')}</button>
-    </div>`).join('') : `<div class="card"><div class="grow">${L('pl.none')}</div></div>`;
+      <button class="kebab" data-pmenu="${esc(p.id)}" aria-haspopup="menu" aria-expanded="${S.pmenu === p.id ? 'true' : 'false'}" aria-label="${L('prj.menu')}" title="${L('prj.menu')}">⋯</button>
+      ${S.pmenu === p.id ? `<div class="pmenu" role="menu">
+        <button class="mi" role="menuitem" data-pact="rename" data-id="${esc(p.id)}">${L('prj.rename')}</button>
+        <button class="mi" role="menuitem" data-pact="dup" data-id="${esc(p.id)}">${L('prj.dup')}</button>
+        <button class="mi danger" role="menuitem" data-pact="del" data-id="${esc(p.id)}">${L('prj.del')}</button>
+      </div>` : ''}
+    </div>`).join('') : `
+    <div class="plate empty">
+      <h3>${L('prj.empty.t')}</h3>
+      <p class="hint">${L('prj.empty.b')}</p>
+      <button class="btn" data-act="new-open">${L('prj.empty.ok')}</button>
+    </div>`;
   return `<div class="page"><h2>${t('page.projects')}</h2>${banner()}${list}</div>`;
 }
 
@@ -771,7 +792,14 @@ document.addEventListener('click', async (e) => {
   if (cd && S.confirm) {
     const kind = cd.dataset.cd;
     if (kind === 'cancel') { closeConfirm(); return; }
-    if (kind === 'ok') { const run = S.confirm.run; closeConfirm(); if (run) await run(); return; }
+    if (kind === 'ok') {
+      const run = S.confirm.run;
+      const input = document.querySelector('.cdlg input');
+      const value = input ? input.value.trim() : undefined;
+      closeConfirm();
+      if (run) await run(value);
+      return;
+    }
   }
   if (S.confirm) return; // the dialog is modal: nothing behind it reacts
   if (e.target.closest('#more')) { S.menu = !S.menu; render(); return; }
@@ -782,6 +810,46 @@ document.addEventListener('click', async (e) => {
   if (ratioBtn) { S.ratio = ratioBtn.dataset.ratio; render(); return; }
   const tabBtn = e.target.closest('[data-tab]');
   if (tabBtn) { S.benchTab = tabBtn.dataset.tab; render(); return; }
+  const pmBtn = e.target.closest('[data-pmenu]');
+  if (pmBtn) { S.pmenu = S.pmenu === pmBtn.dataset.pmenu ? null : pmBtn.dataset.pmenu; render(); return; }
+  if (S.pmenu && !e.target.closest('.pmenu')) { S.pmenu = null; }
+  const pAct = e.target.closest('[data-pact]');
+  if (pAct) {
+    const id = pAct.dataset.id;
+    const p = S.projects.find((x) => x.id === id);
+    S.pmenu = null;
+    if (pAct.dataset.pact === 'rename' && p) {
+      askConfirm({
+        title: L('prj.rename.t'), field: {label: L('prj.rename.l'), value: p.name}, ok: L('prj.rename.ok'),
+        run: async (name) => {
+          if (!name) return;
+          const {body} = await api(`/api/projects/${id}/rename`, {name});
+          if (body?.ok) { S.msg = {kind: 'ok', text: L('m.renamed', {name})}; await refreshState(); }
+          else S.msg = {kind: 'err', text: body?.error?.message || L('prj.fail')};
+          render();
+        },
+      });
+      return;
+    }
+    if (pAct.dataset.pact === 'dup') {
+      const {body} = await api(`/api/projects/${id}/duplicate`, {});
+      S.msg = body?.ok ? {kind: 'ok', text: L('m.dupped', {name: body.project.name})} : {kind: 'err', text: body?.error?.message || L('prj.fail')};
+      await refreshState(); render();
+      return;
+    }
+    if (pAct.dataset.pact === 'del' && p) {
+      askConfirm({
+        title: L('prj.del.t'), body: L('prj.del.b', {name: p.name}), ok: L('prj.del.ok'), danger: true,
+        run: async () => {
+          const {body} = await api(`/api/projects/${id}`, {}, 'DELETE');
+          if (body?.ok) { S.msg = {kind: 'note', text: L('m.deleted', {name: p.name})}; await refreshState(); }
+          else S.msg = {kind: 'err', text: body?.error?.message || L('prj.fail')};
+          render();
+        },
+      });
+      return;
+    }
+  }
   const openBtn = e.target.closest('[data-open]');
   if (openBtn) {
     const {body} = await api(`/api/projects/${openBtn.dataset.open}`);
@@ -843,6 +911,11 @@ document.addEventListener('click', async (e) => {
   }
   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
   if (act === 'tools-retry') { await loadTools(true); return; }
+  if (act === 'new-open') {
+    S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false;
+    S.msg = {kind: 'note', text: L('m.newEmpty')};
+    location.hash = '#/editor'; render(); return;
+  }
   if (act === 'logout') { await doLogout(); return; }
   if (act === 'add-scene') mutate(() => {
     const n = S.tl.scenes.length + 1;
@@ -1005,6 +1078,10 @@ document.addEventListener('keydown', (e) => {
   if (S.confirm) {
     if (e.key === 'Escape') { e.preventDefault(); closeConfirm(); return; }
     if (e.key === 'Tab') trapTab(e);
+    if (e.key === 'Enter' && document.activeElement?.tagName === 'INPUT') {
+      e.preventDefault();
+      document.querySelector('.cdlg [data-cd="ok"]')?.click();
+    }
     return;
   }
   if (e.key === 'Escape' && S.menu) { S.menu = false; render(); }

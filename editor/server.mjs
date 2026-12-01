@@ -14,7 +14,7 @@ import {spawn} from 'node:child_process';
 import {createHmac, timingSafeEqual, randomBytes} from 'node:crypto';
 import {validateTimeline, RATIOS} from '../core/validate.mjs';
 import {
-  ROOT, listProjects, readProject, saveProject,
+  ROOT, listProjects, readProject, saveProject, deleteProject, duplicateProject,
   createTask, listTasks, readTask, workerInfo,
 } from '../core/store.mjs';
 import {handleRpc, toolCatalog, toolRegistry, PROTOCOL_VERSION, verifyDownload} from '../core/mcp.mjs';
@@ -539,6 +539,28 @@ const server = createServer(async (req, res) => {
     if ((m = path.match(/^\/api\/projects\/([\w-]+)$/)) && req.method === 'GET') {
       const p = readProject(m[1]);
       return p ? send(res, 200, {ok: true, project: p}) : send(res, 404, {ok: false, error: {code: 'NOT_FOUND'}});
+    }
+    // rename, duplicate and delete: the projects page does these per row, and each one
+    // answers with the new state of the list so the page never guesses
+    if ((m = path.match(/^\/api\/projects\/([\w-]+)$/)) && req.method === 'DELETE') {
+      if (!readProject(m[1])) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
+      deleteProject(m[1]);
+      return send(res, 200, {ok: true, projects: listProjects()});
+    }
+    if ((m = path.match(/^\/api\/projects\/([\w-]+)\/duplicate$/)) && req.method === 'POST') {
+      const src = readProject(m[1]);
+      if (!src) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
+      const copy = duplicateProject(m[1]);
+      return send(res, 200, {ok: true, project: {id: copy.id, name: copy.name, updatedAt: copy.updatedAt}, projects: listProjects()});
+    }
+    if ((m = path.match(/^\/api\/projects\/([\w-]+)\/rename$/)) && req.method === 'POST') {
+      const src = readProject(m[1]);
+      if (!src) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
+      const body = await readBody(req);
+      const name = String(body.name || '').trim();
+      if (!name) return send(res, 400, {ok: false, error: {code: 'NAME_REQUIRED', message: 'a project needs a name'}});
+      const saved = saveProject({id: src.id, name, timeline: src.timeline});
+      return send(res, 200, {ok: true, project: {id: saved.id, name: saved.name, updatedAt: saved.updatedAt}, projects: listProjects()});
     }
     if ((m = path.match(/^\/api\/tasks\/([\w-]+)$/)) && req.method === 'GET') {
       const t = readTask(m[1]);

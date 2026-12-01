@@ -7,6 +7,18 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
 .latin{font-family:var(--mono)}
 .spacer{flex:1}
 
+/* projects: the per-row menu and the empty state */
+.prow{position:relative}
+.kebab{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:18px;line-height:1;cursor:pointer}
+.kebab:hover{background:var(--panel)}
+.pmenu{position:absolute;inset-block-start:calc(100% - 4px);inset-inline-end:var(--size-2);z-index:30;min-inline-size:200px;display:grid;gap:2px;padding:var(--size-1);background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-card)}
+.pmenu .mi.danger{color:var(--bad)}
+.pmenu .mi.danger:hover{background:var(--accent-deep)}
+.plate.empty{place-items:center;text-align:center;gap:var(--size-2)}
+.plate.empty .btn{min-inline-size:220px}
+.cdfield{display:grid;gap:var(--size-1)}
+.cdfield span{font-size:12px;color:var(--bone-2)}
+.cdfield input{inline-size:100%;min-block-size:var(--tap);background:var(--ink);border:1px solid var(--line);border-radius:var(--r-ctl);padding:0 12px;color:var(--bone);font-size:14px}
 /* confirm dialog: flat scrim (no blur), bottom sheet on a phone, centred card above */
 .scrim{position:fixed;inset:0;z-index:70;background:var(--scrim)}
 .cdlg{position:fixed;z-index:71;inset-inline:0;inset-block-end:0;display:grid;gap:var(--size-2);padding:var(--size-3);background:var(--panel);border:1px solid var(--line);border-start-start-radius:20px;border-start-end-radius:20px;box-shadow:var(--shadow-card);max-block-size:80vh;overflow:auto}
