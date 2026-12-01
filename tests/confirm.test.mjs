@@ -106,6 +106,8 @@ test('confirm dialogs: modal, focus on Cancel, Esc cancels, confirm acts', {time
     await page.goto({url: `${BASE}/canvas/`, timeout: 30000});
     await sleep(2000);
     await page.evaluate(() => document.querySelector('#morebtn').click());
+    await sleep(200);
+    await page.evaluate(() => document.querySelector('#mcpbtn').click());
     await sleep(800);
     await page.evaluate(() => document.querySelector('#mcpGen').click());
     for (let i = 0; i < 40; i++) {

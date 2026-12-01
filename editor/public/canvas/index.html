@@ -7,6 +7,7 @@
 <div id="poster"></div><div id="glow"></div><div id="scrim"></div>
 <div id="layer" class="lane-h"><div id="inner"><svg id="wires"></svg><div id="pulse"></div><div id="marquee"></div><div id="picker" class="ui"><b>عقدة جديدة</b></div></div></div>
 <div id="top" class="ui">
+<a id="backbtn" href="/#/home" aria-label="رجوع"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4 6 10l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
 <div class="brand">مونتاج<small>NODE&nbsp;CANVAS</small></div>
 <button id="mcplamp" title="حالة اتصال الوكيل" aria-label="حالة الاتصال"></button>
 <div class="proj" id="projline">...</div>
@@ -14,11 +15,15 @@
 <div class="seg" id="stseg"><button data-s="fit" class="on">ملاءمة</button><button data-s="edit">تحرير</button><button data-s="render">رندر</button><button data-s="agent">وكيل</button></div>
 <div class="seg" id="laneseg"><button data-l="h" class="on">أفقي</button><button data-l="v">رأسي</button></div>
 <div class="seg" id="mseg"><button data-m="full">كامل</button><button data-m="light">خفيف</button><button data-m="off">إيقاف</button></div>
-<button id="mcpbtn" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
-<button id="phone" title="معاينة الهاتف">هاتف</button>
-<button id="morebtn" title="MCP" aria-label="MCP">...</button>
+<button id="morebtn" title="المزيد" aria-label="المزيد" aria-haspopup="menu" aria-expanded="false">...</button>
 <button id="savebtn" class="ghost" title="حفظ المشروع">حفظ</button>
 <button id="go">ولّد</button>
+</div>
+<div id="cmenu" class="ui" role="menu" hidden>
+<button id="mcpbtn" class="mi" role="menuitem" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
+<button id="phone" class="mi" role="menuitem" title="معاينة الهاتف">هاتف</button>
+<button id="langbtn" class="mi" role="menuitem">English</button>
+<button id="outbtn" class="mi" role="menuitem" hidden>تسجيل الخروج</button>
 </div>
 <div id="cdlg" class="ui" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
 <div class="scrim" id="cdScrim"></div>
@@ -83,7 +88,7 @@ document.documentElement.lang=LANG;document.documentElement.dir=LANG==='en'?'ltr
 // every chrome string comes from i18n.js; no hardcoded Arabic in the shell
 function applyI18n(){
   const set=(sel,key)=>{const e=document.querySelector(sel);if(e)e.textContent=T(key,e.textContent)};
-  set('#savebtn','canvas.save');set('#go','canvas.generate');set('#phone','canvas.phone');
+  set('#savebtn','canvas.save');set('#outbtn','menu.logout');set('#langbtn','canvas.langTo');document.querySelector('#backbtn').setAttribute('aria-label',T('canvas.back'));document.querySelector('#morebtn').setAttribute('aria-label',T('menu.more'));set('#go','canvas.generate');set('#phone','canvas.phone');
   set('#mcpbtn span','canvas.copy');set('#livechip','canvas.live');
   [['fit','fit'],['edit','edit'],['render','render'],['agent','agent']].forEach(([v,k])=>set('#stseg button[data-s="'+v+'"]','canvas.state.'+k));
   [['h','h'],['v','v']].forEach(([v,k])=>set('#laneseg button[data-l="'+v+'"]','canvas.lane.'+k));
@@ -418,6 +423,18 @@ window.fetch=async(...a)=>{
   if(r.status===401){showToast(T('m.session','انتهت الجلسة. سجّل الدخول تاني.'));setTimeout(()=>{location.href='/login.html'},1400)}
   return r;
 };
+
+// top bar "..." menu: MCP copy, phone preview, language, sign out. Closes on outside tap, Esc, or any pick.
+(()=>{const m=$('#cmenu'),b=$('#morebtn');
+const shut=()=>{m.hidden=true;b.setAttribute('aria-expanded','false')};
+b.onclick=e=>{e.stopPropagation();const o=m.hidden;m.hidden=!o;b.setAttribute('aria-expanded',o?'true':'false')};
+document.addEventListener('click',e=>{if(!m.hidden&&!e.target.closest('#cmenu'))shut()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!m.hidden){shut();b.focus()}});
+m.addEventListener('click',shut);
+$('#langbtn').onclick=()=>{try{localStorage.setItem('montaj.lang',LANG==='en'?'ar':'en')}catch(_){}location.reload()};
+$('#outbtn').onclick=async()=>{try{await fetch('/api/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})}catch(_){}location.href='/login.html'};
+fetch('/api/session').then(r=>r.json()).then(j=>{if(j&&j.ok&&j.auth!=='open')$('#outbtn').hidden=false}).catch(()=>{});
+})();
 function openMcp(b){$('#mcpsheet').classList.toggle('open',b);document.body.classList.toggle('sheetopen',b);if(b){loadMcp()}}
 function fitCfg(){const c=$('#mcpcfg');if(!c)return;c.style.height='auto';c.style.height=Math.min(220,c.scrollHeight)+'px'}
 function mcpDone(msg,warn){const d=$('#mcpdone');if(!d)return;d.textContent=msg;d.classList.toggle('warn',!!warn);d.style.display=''}
@@ -459,7 +476,7 @@ function renderMcp(){
   if(calls.length){setLamp(calls[0].status==='ok'?'on':'err')}else setLamp('');
 }
 async function mcpPost(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});return {status:r.status,body:await r.json().catch(()=>null)}}
-$('#mcpbtn').onclick=()=>openMcp(true);$('#morebtn').onclick=()=>openMcp(true);
+$('#mcpbtn').onclick=()=>openMcp(true);
 lampEl.onclick=()=>openMcp(true);
 $('#mcpclose').onclick=()=>openMcp(false);
 $('#mcpX').onclick=()=>openMcp(false);
