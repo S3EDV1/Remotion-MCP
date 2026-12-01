@@ -1,0 +1,328 @@
+diff --git a/README.md b/README.md
+index 9ffd8ea..c42c3c7 100644
+--- a/README.md
++++ b/README.md
+@@ -116,6 +116,13 @@ With neither `APP_PASSWORD` nor `ALLOW_OPEN=true`, the cloud API refuses every c
+ (`503 GATE_REQUIRED`) except the health check and the signed runner routes. Set a password, or
+ set `ALLOW_OPEN=true` on purpose.
+ 
++**The runner checks the file it produced.** Before uploading, `scripts/cloud-render.mjs` runs `ffprobe` on
++the MP4 and sends duration, size, fps, video codec and dimensions, and the audio stream if there is one.
++The Worker compares that against the snapshot's timeline and ratio and refuses to mark the run done when
++they disagree: the run is failed with `OUTPUT_MISMATCH`, the file is removed from R2, and the event says
++which numbers were wrong. A runner without `ffprobe` fails with `PROBE_UNAVAILABLE` instead of pretending.
++Tolerance is 5% of the timeline duration with a 1.5 s floor; fps must match the timeline exactly.
++
+ **Run the renderer anywhere.** `scripts/cloud-render.mjs` is a plain Node script: GitHub Actions
+ is only one way to start it. It needs `API_URL` and `CALLBACK_SECRET`, never Cloudflare keys.
+ 
+diff --git a/cloud/src/index.mjs b/cloud/src/index.mjs
+index f57870d..327f531 100644
+--- a/cloud/src/index.mjs
++++ b/cloud/src/index.mjs
+@@ -13,6 +13,7 @@ import {limits, timelineCost, publicLimits, ACTIVE_STATUSES} from './limits.mjs'
+ import {cleanup, storageUsed} from './retention.mjs';
+ import {reapStale, failQueued} from './reaper.mjs';
+ import {validateTimeline as coreValidate} from '../../core/validate.mjs';
++import {checkProbe} from '../../core/probe.mjs';
+ const newId = (prefix) => `${prefix}-${crypto.randomUUID()}`;
+ import {registry} from './nodes.mjs';
+ 
+@@ -334,11 +335,23 @@ async function renderCallback(request, env) {
+   if (String(body.sha256 || '').toLowerCase() !== String(run.video_sha256 || '').toLowerCase()) {
+     return bad('the reported sha256 does not match the upload this run accepted', 409, {code: 'SHA_MISMATCH'});
+   }
++  // the file must be what the timeline asked for, measured by the runner's ffprobe
++  const snapJson = JSON.parse(new TextDecoder().decode(snapBytes));
++  const verdict = checkProbe(body.probe || null, {timeline: snapJson.timeline, ratio: snapJson.ratio});
++  if (!verdict.ok) {
++    const why = verdict.problems.map((p) => `${p.code}: ${p.message}`).join('; ').slice(0, 500);
++    const failed = await env.DB.prepare(`UPDATE runs SET status='failed', error_code='OUTPUT_MISMATCH', error_message=?, video_key=NULL, bytes=NULL, updated_at=? WHERE id=? AND status IN ('dispatched','running')`)
++      .bind(why, now(), runId).run();
++    if (changed(failed) && env.BUCKET?.delete) await env.BUCKET.delete(expectedKey);
++    await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
++      .bind(newId('evt'), runId, 'run.output_mismatch', JSON.stringify({problems: verdict.problems}).slice(0, 2000), now()).run();
++    return bad(why, 409, {code: 'OUTPUT_MISMATCH', problems: verdict.problems});
++  }
+   const upd = await env.DB.prepare(`UPDATE runs SET status='done', progress=100, render_seconds=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NOT NULL`)
+     .bind(Number(body.renderSeconds) || null, now(), runId).run();
+   if (!changed(upd)) return bad(`a ${run.status} run cannot finish`, 409, {code: 'BAD_STATE'});
+   await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+-    .bind(newId('evt'), runId, 'run.done', JSON.stringify({r2Key: expectedKey, bytes}), now()).run();
++    .bind(newId('evt'), runId, 'run.done', JSON.stringify({r2Key: expectedKey, bytes, probe: body.probe || null}).slice(0, 2000), now()).run();
+   return json({ok: true, runId, status: 'done'});
+ }
+ 
+diff --git a/cloud/test/cloud.test.mjs b/cloud/test/cloud.test.mjs
+index dafcd36..8aba8aa 100644
+--- a/cloud/test/cloud.test.mjs
++++ b/cloud/test/cloud.test.mjs
+@@ -19,6 +19,12 @@ const call = (env, path, {method = 'GET', body, cookie, headers = {}, raw} = {})
+ const login = async () => undefined; // no accounts: kept so tests read the same
+ const TL = (() => { const t = JSON.parse(readFileSync(new URL('../../timelines/instinct-ar.json', import.meta.url), 'utf8')); t.scenes = t.scenes.slice(0, 2); t.scenes[0].text = 'مرحبا'; return t; })();
+ const sha256 = async (buf) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
++// a probe that matches the two-scene TL below at the ratio the run used (9x16 by default)
++const probeFor = (tl = TL, ratio = '9x16') => {
++  const seconds = (tl.scenes || []).reduce((a, x) => a + (Number(x.durationSec) || 0), 0);
++  const dims = {'9x16': [1080, 1920], '16x9': [1920, 1080], '1x1': [1080, 1080], '4x5': [1080, 1350]}[ratio];
++  return {durationSec: seconds, sizeBytes: 4, formatName: 'mov,mp4', video: {codec: 'h264', width: dims[0], height: dims[1], fps: 30, frames: Math.round(seconds * 30), durationSec: seconds}, audio: null};
++};
+ const signedPost = async (env, obj, secret = 'cb-secret') => {
+   const raw = JSON.stringify({ts: Date.now(), ...obj});
+   return call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign(secret, raw)}});
+@@ -158,7 +164,7 @@ test('callback: bad signature rejected, done without MP4 in R2 rejected, real do
+   const sha = await sha256(mp4);
+   const put = (sig, h = sha) => call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': h, 'x-signature': sig}});
+   assert.equal((await put(await sign('cb-secret', `upload:${id}:${sha}`))).status, 200);
+-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: mp4.length, sha256: sha, renderSeconds: 9})).status, 200);
++  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: mp4.length, sha256: sha, renderSeconds: 9, probe: probeFor()})).status, 200);
+   const v = await call(env, `/api/runs/${id}/video`, {cookie});
+   assert.equal(v.status, 200);
+   assert.equal(v.headers.get('content-type'), 'video/mp4');
+@@ -180,8 +186,8 @@ test('callback replay: ts is required, an old ts is refused, and a finished run
+   const mp4 = new Uint8Array([1, 2, 3, 4]);
+   const sha = await sha256(mp4);
+   await call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': sha, 'x-signature': await sign('cb-secret', `upload:${id}:${sha}`)}});
+-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha})).status, 200);
+-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha})).status, 409);
++  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha, probe: probeFor()})).status, 200);
++  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha, probe: probeFor()})).status, 409);
+ });
+ 
+ test('a run that is still queued cannot report progress', async () => {
+@@ -715,3 +721,40 @@ test('editor/public/viewer holds only UI code: no embedded project data, no unau
+   assert.ok(!/localStorage|sessionStorage|document\.cookie/.test(html), 'the page stores nothing');
+   assert.ok(!/https?:\/\//.test(html.replace(/https?:\/\/www\.w3\.org[^"']*/g, '')), 'no third-party requests');
+ });
++
++// ---- the Worker refuses to call a run done when the file is not what was asked for
++test('done is refused when the probe disagrees with the timeline, and the run is failed honestly', async () => {
++  const env = mkEnv();
++  const id = (await seedRun(env, 'dispatched')).id;
++  const bytes = new Uint8Array([1, 2, 3, 4]);
++  await env.BUCKET.put(`videos/${id}.mp4`, bytes, {});
++  const sha = await sha256(bytes);
++  await env.DB.prepare('UPDATE runs SET video_key = ?, video_sha256 = ? WHERE id = ?').bind(`videos/${id}.mp4`, sha, id).run();
++  const done = (probe) => signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: bytes.length, sha256: sha, probe});
++  const noProbe = await done(undefined);
++  assert.equal(noProbe.status, 409);
++  assert.equal((await noProbe.json()).code, 'OUTPUT_MISMATCH');
++  const row = await env.DB.prepare('SELECT status, error_code, error_message FROM runs WHERE id = ?').bind(id).first();
++  assert.equal(row.status, 'failed');
++  assert.equal(row.error_code, 'OUTPUT_MISMATCH');
++  assert.match(row.error_message, /PROBE_MISSING/);
++  assert.equal(env.BUCKET._m.has(`videos/${id}.mp4`), false, 'the bad file is removed from R2');
++  const ev = await env.DB.prepare("SELECT kind FROM events WHERE run_id = ? AND kind = 'run.output_mismatch'").bind(id).first();
++  assert.ok(ev, 'the mismatch is recorded as an event');
++});
++
++test('a probe with the wrong duration or the wrong size is refused too', async () => {
++  for (const [name, probe] of [['duration', {...probeFor(), durationSec: 99}], ['dimensions', {...probeFor(), video: {...probeFor().video, width: 1920, height: 1080}}]]) {
++    const env = mkEnv();
++    const id = (await seedRun(env, 'dispatched')).id;
++    const bytes = new Uint8Array([9, 9]);
++    await env.BUCKET.put(`videos/${id}.mp4`, bytes, {});
++    const sha = await sha256(bytes);
++    await env.DB.prepare('UPDATE runs SET video_key = ?, video_sha256 = ? WHERE id = ?').bind(`videos/${id}.mp4`, sha, id).run();
++    const r = await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: bytes.length, sha256: sha, probe});
++    assert.equal(r.status, 409, name);
++    const body = await r.json();
++    assert.equal(body.code, 'OUTPUT_MISMATCH');
++    assert.ok(body.problems.some((p) => p.code === (name === 'duration' ? 'DURATION_MISMATCH' : 'DIMENSIONS_MISMATCH')), name);
++  }
++});
+diff --git a/core/probe.mjs b/core/probe.mjs
+new file mode 100644
+index 0000000..227e684
+--- /dev/null
++++ b/core/probe.mjs
+@@ -0,0 +1,73 @@
++// What the finished file actually is, checked against what the timeline asked for.
++// The runner reads it with ffprobe; the Worker compares it before a run may be called done.
++// Pure functions here, so the comparison is tested without a renderer or ffprobe.
++
++export const DIMENSIONS = {
++  '9x16': {width: 1080, height: 1920},
++  '16x9': {width: 1920, height: 1080},
++  '1x1': {width: 1080, height: 1080},
++  '4x5': {width: 1080, height: 1350},
++};
++
++const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
++const ratioOf = (s) => {
++  if (!s || typeof s !== 'string' || !s.includes('/')) return null;
++  const [a, b] = s.split('/').map(Number);
++  return b ? a / b : null;
++};
++
++// ffprobe -print_format json -show_format -show_streams
++export function parseProbe(json) {
++  const streams = Array.isArray(json?.streams) ? json.streams : [];
++  const video = streams.find((s) => s.codec_type === 'video') || null;
++  const audio = streams.find((s) => s.codec_type === 'audio') || null;
++  const durationSec = num(json?.format?.duration) ?? num(video?.duration) ?? null;
++  return {
++    durationSec,
++    sizeBytes: num(json?.format?.size) ?? null,
++    formatName: json?.format?.format_name || null,
++    video: video ? {
++      codec: video.codec_name || null,
++      width: num(video.width),
++      height: num(video.height),
++      fps: ratioOf(video.r_frame_rate || video.avg_frame_rate),
++      frames: num(video.nb_frames),
++      durationSec: num(video.duration),
++    } : null,
++    audio: audio ? {
++      codec: audio.codec_name || null,
++      channels: num(audio.channels),
++      sampleRate: num(audio.sample_rate),
++      durationSec: num(audio.duration),
++    } : null,
++    probedAt: new Date().toISOString(),
++  };
++}
++
++export const toleranceFor = (expectedSec) => Math.max(1.5, expectedSec * 0.05);
++
++// Compare a probe against the timeline and ratio the run was created from.
++export function checkProbe(probe, {timeline, ratio}) {
++  const problems = [];
++  if (!probe) return {ok: false, problems: [{code: 'PROBE_MISSING', message: 'the runner sent no ffprobe data'}]};
++  const scenes = Array.isArray(timeline?.scenes) ? timeline.scenes : [];
++  const expectedSec = scenes.reduce((a, s) => a + (Number(s?.durationSec) || 0), 0);
++  const tol = toleranceFor(expectedSec);
++  if (probe.durationSec == null) problems.push({code: 'PROBE_NO_DURATION', message: 'the file reports no duration'});
++  else if (expectedSec > 0 && Math.abs(probe.durationSec - expectedSec) > tol) {
++    problems.push({code: 'DURATION_MISMATCH', message: `the file is ${probe.durationSec.toFixed(2)}s, the timeline is ${expectedSec.toFixed(2)}s (allowed ${tol.toFixed(2)}s)`, expected: expectedSec, actual: probe.durationSec});
++  }
++  const want = DIMENSIONS[ratio];
++  if (!probe.video) problems.push({code: 'NO_VIDEO_STREAM', message: 'the file has no video stream'});
++  else if (want && (probe.video.width !== want.width || probe.video.height !== want.height)) {
++    problems.push({code: 'DIMENSIONS_MISMATCH', message: `the file is ${probe.video.width}x${probe.video.height}, ${ratio} is ${want.width}x${want.height}`, expected: want, actual: {width: probe.video.width, height: probe.video.height}});
++  }
++  const fps = Number(timeline?.meta?.fps) || 30;
++  if (probe.video?.fps && Math.abs(probe.video.fps - fps) > 0.01) {
++    problems.push({code: 'FPS_MISMATCH', message: `the file is ${probe.video.fps}fps, the timeline is ${fps}fps`, expected: fps, actual: probe.video.fps});
++  }
++  // audio is optional, but when the timeline has a voice scene the file must carry audio
++  const wantsAudio = scenes.some((s) => s?.audio || s?.voice || s?.type === 'voice');
++  if (wantsAudio && !probe.audio) problems.push({code: 'AUDIO_MISSING', message: 'the timeline asks for a voice and the file has no audio stream'});
++  return {ok: problems.length === 0, problems};
++}
+diff --git a/scripts/cloud-render.mjs b/scripts/cloud-render.mjs
+index e5b4e91..1b30b0a 100644
+--- a/scripts/cloud-render.mjs
++++ b/scripts/cloud-render.mjs
+@@ -64,6 +64,24 @@ async function renderRun(runId, ratioFromRun) {
+   }
+ }
+ 
++const execFileP = promisify(execFile);
++
++// ffprobe the finished file before uploading it: duration, size, fps, codec, audio. The Worker
++// checks the same numbers against the timeline, so a run cannot be called done on a file that is
++// not what was asked for.
++async function probeFile(path) {
++  let out;
++  try {
++    out = await execFileP('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path], {maxBuffer: 8 * 1024 * 1024});
++  } catch (e) {
++    const missing = e?.code === 'ENOENT';
++    const err = new Error(missing ? 'ffprobe is not installed on this runner (apt install ffmpeg)' : `ffprobe failed: ${String(e?.stderr || e?.message).slice(0, 300)}`);
++    err.code = missing ? 'PROBE_UNAVAILABLE' : 'PROBE_FAILED';
++    throw err;
++  }
++  return parseProbe(JSON.parse(out.stdout));
++}
++
+ async function renderRunInner(runId, ratioFromRun) {
+   const ratio = ratioFromRun || RATIO || '9x16';
+   const fail = async (code, message) => { console.error(code, message); await report(runId, {status: 'failed', error: {code, message: String(message).slice(0, 500)}}); return false; };
+@@ -87,13 +105,23 @@ async function renderRunInner(runId, ratioFromRun) {
+   const final = await renderTask({...task, state: 'running'}, {onProgress: ({progress}) => { if (progress - last >= 20) { last = progress; report(runId, {status: 'running', progress}); } }});
+   if (final.state !== 'done') return fail(final.error?.code || 'RENDER_FAILED', final.error?.message || 'render failed');
+ 
++  let probe;
++  try {
++    probe = await probeFile(task.outputPath);
++  } catch (e) {
++    return fail(e.code || 'PROBE_FAILED', e.message);
++  }
++  const verdict = checkProbe(probe, {timeline: snap.timeline, ratio: snap.ratio || ratio});
++  if (!verdict.ok) return fail('OUTPUT_MISMATCH', verdict.problems.map((p) => `${p.code}: ${p.message}`).join('; '));
++  console.log('probe', JSON.stringify({durationSec: probe.durationSec, size: probe.sizeBytes, fps: probe.video?.fps, codec: probe.video?.codec, audio: probe.audio?.codec || null}));
++
+   const bytes = readFileSync(task.outputPath);
+   const sha = sha256(bytes);
+   const up = await fetch(`${base}/api/runner/upload?runId=${encodeURIComponent(runId)}`, {method: 'PUT', headers: {'x-sha256': sha, 'x-signature': hmac(`upload:${runId}:${sha}`)}, body: bytes});
+   if (up.status === 413) return fail('UPLOAD_TOO_BIG', 'the Worker refused the MP4: it is over the deployment size cap');
+   if (!up.ok) return fail('UPLOAD_FAILED', `upload returned ${up.status}`);
+   const {r2Key} = await up.json();
+-  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds});
++  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds, probe});
+ }
+ 
+ const loopArg = process.argv.indexOf('--loop');
+diff --git a/tests/probe.test.mjs b/tests/probe.test.mjs
+new file mode 100644
+index 0000000..62a476e
+--- /dev/null
++++ b/tests/probe.test.mjs
+@@ -0,0 +1,56 @@
++// The finished file, measured and compared with the timeline. Pure functions: no ffprobe needed.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {parseProbe, checkProbe, toleranceFor, DIMENSIONS} from '../core/probe.mjs';
++
++const tl = {meta: {fps: 30}, scenes: [{id: 'a', type: 'title', durationSec: 3}, {id: 'b', type: 'text', durationSec: 4}]};
++
++const ffprobe = (over = {}) => ({
++  format: {duration: '7.02', size: '123456', format_name: 'mov,mp4,m4a,3gp,3g2,mj2'},
++  streams: [
++    {codec_type: 'video', codec_name: 'h264', width: 1080, height: 1920, r_frame_rate: '30/1', nb_frames: '210', duration: '7.02'},
++    ...(over.audio === false ? [] : [{codec_type: 'audio', codec_name: 'aac', channels: 2, sample_rate: '48000', duration: '7.0'}]),
++  ],
++  ...over.extra,
++});
++
++test('parseProbe reads duration, size, video and audio from real ffprobe output', () => {
++  const p = parseProbe(ffprobe());
++  assert.equal(p.durationSec, 7.02);
++  assert.equal(p.sizeBytes, 123456);
++  assert.deepEqual([p.video.codec, p.video.width, p.video.height, p.video.fps], ['h264', 1080, 1920, 30]);
++  assert.deepEqual([p.audio.codec, p.audio.channels, p.audio.sampleRate], ['aac', 2, 48000]);
++  assert.equal(parseProbe(ffprobe({audio: false})).audio, null);
++  assert.equal(parseProbe({}).video, null, 'empty input is not a crash');
++  assert.equal(parseProbe(null).durationSec, null);
++});
++
++test('a file that matches the timeline and ratio passes', () => {
++  const v = checkProbe(parseProbe(ffprobe()), {timeline: tl, ratio: '9x16'});
++  assert.equal(v.ok, true, JSON.stringify(v.problems));
++});
++
++test('duration, fps, dimensions and missing audio are each caught, with the numbers', () => {
++  const short = parseProbe({...ffprobe(), format: {duration: '2.0', size: '1', format_name: 'mp4'}});
++  const d = checkProbe(short, {timeline: tl, ratio: '9x16'});
++  assert.equal(d.ok, false);
++  assert.equal(d.problems[0].code, 'DURATION_MISMATCH');
++  assert.equal(d.problems[0].expected, 7);
++  assert.equal(d.problems[0].actual, 2);
++  const w = checkProbe(parseProbe(ffprobe()), {timeline: tl, ratio: '16x9'});
++  assert.ok(w.problems.some((p) => p.code === 'DIMENSIONS_MISMATCH'), 'a 9x16 file is not a 16x9 file');
++  const wrongFps = parseProbe({...ffprobe(), streams: [{codec_type: 'video', codec_name: 'h264', width: 1080, height: 1920, r_frame_rate: '25/1'}]});
++  assert.ok(checkProbe(wrongFps, {timeline: tl, ratio: '9x16'}).problems.some((p) => p.code === 'FPS_MISMATCH'));
++  const voiceTl = {...tl, scenes: [...tl.scenes, {id: 'c', type: 'voice', durationSec: 2, audio: 'a.wav'}]};
++  const silent = parseProbe(ffprobe({audio: false}));
++  assert.ok(checkProbe(silent, {timeline: voiceTl, ratio: '9x16'}).problems.some((p) => p.code === 'AUDIO_MISSING'), 'a voice timeline needs an audio stream');
++  assert.equal(checkProbe(null, {timeline: tl, ratio: '9x16'}).problems[0].code, 'PROBE_MISSING');
++  assert.ok(checkProbe({}, {timeline: tl, ratio: '9x16'}).problems.some((p) => p.code === 'NO_VIDEO_STREAM'));
++});
++
++test('the duration tolerance is 5% with a 1.5 s floor, and the four ratios have their sizes', () => {
++  assert.equal(toleranceFor(10), 1.5);
++  assert.equal(toleranceFor(100), 5);
++  assert.deepEqual(Object.keys(DIMENSIONS).sort(), ['16x9', '1x1', '4x5', '9x16']);
++  assert.deepEqual(DIMENSIONS['16x9'], {width: 1920, height: 1080});
++});
