@@ -18,9 +18,8 @@ bucket_name = "remotion-mcp"
 RENDER_REPO = "YOUR_GITHUB_USER/YOUR_RENDER_REPO"
 RENDER_WORKFLOW = "render.yml"
 RENDER_REF = "main"
-ADMIN_EMAIL = "you@example.com"
 
 # Secrets (never commit): set with `npx wrangler secret put NAME`
-#   ADMIN_BOOTSTRAP_PASSWORD  first-login password for the admin account
+#   APP_PASSWORD              optional shared password; leave unset to keep the app open
 #   CALLBACK_SECRET           shared HMAC secret with the render workflow
 #   GITHUB_TOKEN              fine-grained token, Actions:write on the render repo only

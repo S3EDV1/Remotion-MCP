@@ -47,12 +47,16 @@ name, id and secret is yours. Free Cloudflare plan is enough to start.
 2. `cd cloud && npx wrangler d1 create remotion-mcp` and paste the id into `wrangler.toml`.
 3. `npx wrangler r2 bucket create remotion-mcp`.
 4. `npx wrangler d1 execute remotion-mcp --remote --file schema.sql`.
-5. Set secrets: `npx wrangler secret put ADMIN_BOOTSTRAP_PASSWORD`, `CALLBACK_SECRET`, `GITHUB_TOKEN`
-   (fine-grained, Actions write on your render repo only). Set `ADMIN_EMAIL`, `RENDER_REPO` in `wrangler.toml`.
-6. `npx wrangler deploy`. Sign in with your admin email and bootstrap password.
+5. Set secrets: `npx wrangler secret put CALLBACK_SECRET` and `GITHUB_TOKEN`
+   (fine-grained, Actions write on your render repo only). Set `RENDER_REPO` in `wrangler.toml`.
+   Optional: `npx wrangler secret put APP_PASSWORD` to protect your URL (see Access).
+6. `npx wrangler deploy`.
 
 Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
 Tests (no Cloudflare account needed): `npm run test:cloud`.
 
-One admin account per deployment. No signup, no shared data between deployments.
+**Access:** there are no accounts or login. One optional shared password: set `APP_PASSWORD` and
+every API call must send it in the `x-app-password` header; leave it unset and the app is open.
+It exists so a stranger who finds your URL cannot burn your GitHub Actions minutes.
+No shared data between deployments.
 Without a render-repo token the API says `not-dispatched` honestly and keeps the run queued.

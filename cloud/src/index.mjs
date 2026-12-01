@@ -1,8 +1,9 @@
 // Remotion-MCP cloud API: single-admin V1.
 // Frontend: Cloudflare Pages. This worker owns auth, projects, snapshots,
 // runs, assets (R2) and the signed callback from the render runner (D1).
-import {currentUser, createSession, ensureAdmin, verifyPassword, sessionCookie, clearCookie, newId} from './auth.mjs';
-import {sign, verify} from './hmac.mjs';
+import {gateOk} from './gate.mjs';
+import {verify} from './hmac.mjs';
+const newId = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 import {registry} from './nodes.mjs';
 
 const JSON_HEAD = {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'};
@@ -38,25 +39,6 @@ export function validateTimeline(tl) {
 }
 
 // ---- handlers ----
-async function handleLogin(request, env) {
-  const body = await request.json().catch(() => null);
-  if (!body || !body.email || !body.password) return bad('email and password are required');
-  await ensureAdmin(env, env.ADMIN_EMAIL, env.ADMIN_PASSWORD_HASH || env.ADMIN_BOOTSTRAP_PASSWORD);
-  const user = await env.DB.prepare('SELECT id, email, password_hash FROM users LIMIT 1').first();
-  if (!user) return bad('no admin account is configured', 500);
-  if (String(body.email).toLowerCase() !== String(user.email).toLowerCase()) return bad('wrong email or password', 401);
-  if (!(await verifyPassword(body.password, user.password_hash))) return bad('wrong email or password', 401);
-  const token = await createSession(env, user.id);
-  await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, NULL, ?, ?, ?)')
-    .bind(newId('evt'), 'login', user.email, now()).run();
-  return json({ok: true, user: {email: user.email}}, 200, {'set-cookie': sessionCookie(token, 30 * 24 * 3600)});
-}
-
-async function handleMe(request, env, user) {
-  if (!user) return json({ok: false, authed: false}, 200);
-  return json({ok: true, authed: true, user: {email: user.email}});
-}
-
 async function listProjects(env) {
   const {results} = await env.DB.prepare('SELECT id, name, updated_at, created_at FROM projects ORDER BY updated_at DESC').all();
   const out = [];
@@ -240,17 +222,13 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const method = request.method;
 
-    if (path === '/api/login' && method === 'POST') return handleLogin(request, env);
+    // The signed runner callback has its own HMAC check and never uses the gate.
     if (path === '/api/render-callback' && method === 'POST') return renderCallback(request, env);
 
-    const user = await currentUser(request, env);
-    if (path === '/api/me') return handleMe(request, env, user);
-    if (path === '/api/logout' && method === 'POST') {
-      if (user) await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(user.token).run();
-      return json({ok: true}, 200, {'set-cookie': clearCookie()});
-    }
-    if (path.startsWith('/api/') && !user) return bad('sign in first', 401);
+    // The one and only access check. Off unless APP_PASSWORD is set.
+    if (path.startsWith('/api/') && !(await gateOk(request, env))) return bad('password required', 401);
 
+    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD)});
     if (path === '/api/nodes') return json({ok: true, ...registry()});
     if (path === '/api/projects' && method === 'GET') return listProjects(env);
     if (path === '/api/projects' && method === 'POST') return createProject(request, env);

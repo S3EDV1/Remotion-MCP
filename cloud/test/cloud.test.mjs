@@ -11,21 +11,26 @@ const call = (env, path, {method = 'GET', body, cookie, headers = {}, raw} = {})
     body: raw ?? (body ? JSON.stringify(body) : undefined),
   }), env);
 
-async function login(env) {
-  const r = await call(env, '/api/login', {method: 'POST', body: {email: 'owner@example.com', password: 'pw-test-123'}});
-  assert.equal(r.status, 200);
-  return r.headers.get('set-cookie').split(';')[0];
-}
+const login = async () => undefined; // no accounts: kept so tests read the same
 const TL = {meta: {title: 'اختبار', fps: 30, dir: 'rtl'}, scenes: [{id: 's1', type: 'title', durationSec: 3, text: 'مرحبا'}]};
 
-test('api is closed without a session, login rejects wrong password', async () => {
-  const env = mkEnv();
-  assert.equal((await call(env, '/api/projects')).status, 401);
-  const r = await call(env, '/api/login', {method: 'POST', body: {email: 'owner@example.com', password: 'nope'}});
-  assert.equal(r.status, 401);
+test('gate is off by default and one password turns it on', async () => {
+  const open = mkEnv();
+  assert.equal((await call(open, '/api/projects')).status, 200);
+  const gated = mkEnv({APP_PASSWORD: 'shared-pw'});
+  assert.equal((await call(gated, '/api/projects')).status, 401);
+  assert.equal((await call(gated, '/api/projects', {headers: {'x-app-password': 'wrong'}})).status, 401);
+  assert.equal((await call(gated, '/api/projects', {headers: {'x-app-password': 'shared-pw'}})).status, 200);
 });
 
-test('login, create project, reload: project and run history survive', async () => {
+test('gated deployment still accepts the HMAC-signed runner callback without the password', async () => {
+  const env = mkEnv({APP_PASSWORD: 'shared-pw'});
+  const raw = JSON.stringify({runId: 'run-x', status: 'running'});
+  const r = await call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign('cb-secret', raw)}});
+  assert.equal(r.status, 404); // passed signature + gate, run simply does not exist
+});
+
+test('create project, render, reload: project and run history survive', async () => {
   const env = mkEnv();
   const cookie = await login(env);
   const c = await call(env, '/api/projects', {method: 'POST', cookie, body: {timeline: TL}});

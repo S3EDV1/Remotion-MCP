@@ -26,6 +26,5 @@ export function makeBucket() {
 
 export const mkEnv = (extra = {}) => ({
   DB: makeDB(), BUCKET: makeBucket(),
-  ADMIN_EMAIL: 'owner@example.com', ADMIN_BOOTSTRAP_PASSWORD: 'pw-test-123',
   CALLBACK_SECRET: 'cb-secret', ...extra,
 });

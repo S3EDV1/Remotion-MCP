@@ -1,16 +1,4 @@
--- D1 schema: single-admin V1. No signup, no multi-user, no quotas.
-CREATE TABLE IF NOT EXISTS users (
-  id TEXT PRIMARY KEY,
-  email TEXT UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL,      -- pbkdf2$<iters>$<salt-b64>$<hash-b64>
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY,              -- opaque token id, cookie value
-  user_id TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
-);
+-- D1 schema. No users or sessions: access is one optional shared password (APP_PASSWORD).
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
