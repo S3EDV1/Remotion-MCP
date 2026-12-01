@@ -32,14 +32,14 @@ const signedPost = async (env, obj, secret = 'cb-secret') => {
 
 // A run in a given state, written straight into the stand-in database so the
 // state machine can be tested without a real dispatch.
-async function seedRun(env, status = 'dispatched', {ageMs = 0} = {}) {
+async function seedRun(env, status = 'dispatched', {ageMs = 0, timeline = TL} = {}) {
   const id = `run-${crypto.randomUUID()}`;
   const prj = `prj-${crypto.randomUUID()}`;
   const snp = `snp-${crypto.randomUUID()}`;
   const ts = new Date(Date.now() - ageMs).toISOString();
-  const snapBytes = new TextEncoder().encode(JSON.stringify({runId: id, projectId: prj, timeline: TL, ratio: '9x16'}));
+  const snapBytes = new TextEncoder().encode(JSON.stringify({runId: id, projectId: prj, timeline, ratio: '9x16'}));
   await env.DB.prepare('INSERT INTO projects (id, name, timeline, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(prj, 'seed', JSON.stringify(TL), ts, ts).run();
+    .bind(prj, 'seed', JSON.stringify(timeline), ts, ts).run();
   await env.BUCKET.put(`snapshots/${id}.json`, snapBytes, {});
   await env.DB.prepare('INSERT INTO snapshots (id, project_id, r2_key, sha256, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(snp, prj, `snapshots/${id}.json`, await sha256(snapBytes), ts).run();
@@ -757,4 +757,47 @@ test('a probe with the wrong duration or the wrong size is refused too', async (
     assert.equal(body.code, 'OUTPUT_MISMATCH');
     assert.ok(body.problems.some((p) => p.code === (name === 'duration' ? 'DURATION_MISMATCH' : 'DIMENSIONS_MISMATCH')), name);
   }
+});
+
+
+// ---- a timeline with a tts-piper voice: the Worker cannot know how long the WAV turned out, so the
+// runner reports it, and the Worker still refuses a file with no audio or no report to check it against.
+test('a voiced run is refused without the audio lengths or without an audio stream, and accepted when both are there', async () => {
+  const voiced = {
+    ...TL,
+    scenes: [...TL.scenes, {id: 'v', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'جملة تُقرأ'}}],
+  };
+  const declared = voiced.scenes.reduce((a, s) => a + s.durationSec, 0);
+  const audio = [{sceneId: 'v', audioSec: 2, finalSec: 2.35}];
+  const expected = declared - 2 + 2.35;
+  const probe = (over = {}) => ({
+    durationSec: expected, sizeBytes: 4, formatName: 'mov,mp4',
+    video: {codec: 'h264', width: 1080, height: 1920, fps: 30, frames: Math.round(expected * 30), durationSec: expected},
+    audio: over.silent ? null : {codec: 'aac', channels: 1, sampleRate: 22050, durationSec: expected},
+  });
+  const stage = async (over = {}) => {
+    const env = mkEnv();
+    const {id} = await seedRun(env, 'dispatched', {timeline: voiced});
+    const bytes = new Uint8Array([5, 6, 7]);
+    await env.BUCKET.put(`videos/${id}.mp4`, bytes, {});
+    const sha = await sha256(bytes);
+    await env.DB.prepare('UPDATE runs SET video_key = ?, video_sha256 = ? WHERE id = ?').bind(`videos/${id}.mp4`, sha, id).run();
+    const r = await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: bytes.length, sha256: sha, probe: over.probe, audio: over.audio});
+    return {r, env, id};
+  };
+
+  const noReport = await stage({probe: probe()});
+  assert.equal(noReport.r.status, 409);
+  assert.ok((await noReport.r.json()).problems.some((p) => p.code === 'AUDIO_REPORT_MISSING'), 'the runner must say what it rendered');
+
+  const silent = await stage({probe: probe({silent: true}), audio});
+  assert.equal(silent.r.status, 409);
+  assert.ok((await silent.r.json()).problems.some((p) => p.code === 'AUDIO_MISSING'), 'a voiced timeline needs an audio stream');
+
+  const ok = await stage({probe: probe(), audio});
+  assert.equal(ok.r.status, 200, JSON.stringify(await ok.r.json()));
+  const row = await ok.env.DB.prepare('SELECT status FROM runs WHERE id = ?').bind(ok.id).first();
+  assert.equal(row.status, 'done');
+  const ev = await ok.env.DB.prepare("SELECT detail FROM events WHERE run_id = ? AND kind = 'run.done'").bind(ok.id).first();
+  assert.match(ev.detail, /"finalSec":2\.35/, 'the audio lengths are kept with the done event');
 });

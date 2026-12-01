@@ -33,7 +33,14 @@ if (final.state !== 'done') fail(final.error || {code: 'RENDER_FAILED', message:
 if (a.out) {
   mkdirSync(dirname(a.out), {recursive: true});
   copyFileSync(final.outputPath, a.out);
+  // the licence record for any generated voice travels with the copy of the video
+  if (final.audio?.licencesPath) copyFileSync(final.audio.licencesPath, a.out.replace(/\.mp4$/i, '') + '.licences.json');
 }
-const seconds = tl.scenes.reduce((s, x) => s + x.durationSec, 0);
-const result = {ok: true, taskId: final.id, out: a.out || final.outputPath, ratio: a.ratio, bytes: final.bytes, videoSeconds: seconds, renderSeconds: final.renderSeconds};
+// the real length of the file is the prepared one: a voiced scene is as long as its WAV, not as long as
+// the timeline guessed, so the declared total is only right for a silent timeline.
+const seconds = final.audio?.scenes?.length
+  ? tl.scenes.reduce((s, x) => s + (final.audio.scenes.find((v) => v.sceneId === x.id)?.finalSec ?? x.durationSec), 0)
+  : tl.scenes.reduce((s, x) => s + x.durationSec, 0);
+const result = {ok: true, taskId: final.id, out: a.out || final.outputPath, ratio: a.ratio, bytes: final.bytes, videoSeconds: Number(seconds.toFixed(3)), renderSeconds: final.renderSeconds,
+  audio: final.audio ? {scenes: final.audio.scenes, adjusted: final.audio.adjusted, licences: final.audio.licencesPath} : null};
 console.log(a.json ? JSON.stringify(result) : `Done: ${result.out} (${result.videoSeconds}s video, ${result.renderSeconds}s render)`);

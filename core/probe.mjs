@@ -1,6 +1,7 @@
 // What the finished file actually is, checked against what the timeline asked for.
 // The runner reads it with ffprobe; the Worker compares it before a run may be called done.
 // Pure functions here, so the comparison is tested without a renderer or ffprobe.
+import {audioRequest} from './audio.mjs';
 
 export const DIMENSIONS = {
   '9x16': {width: 1080, height: 1920},
@@ -46,12 +47,37 @@ export function parseProbe(json) {
 
 export const toleranceFor = (expectedSec) => Math.max(1.5, expectedSec * 0.05);
 
+// How long the file should be. A scene that asks for a voice has no fixed length until the WAV exists,
+// so the runner reports what it measured from each WAV and this adds it up: voiced scenes use the
+// reported length, every other scene uses the duration the timeline declared.
+// Returns the total and the ids of the scenes that carry speech.
+export function expectedSeconds({timeline, audio = null}) {
+  const reported = new Map();
+  for (const a of Array.isArray(audio) ? audio : []) {
+    if (a && typeof a.sceneId === 'string') reported.set(a.sceneId, Number(a.finalSec));
+  }
+  const scenes = Array.isArray(timeline?.scenes) ? timeline.scenes : [];
+  let total = 0;
+  const voiced = [];
+  for (const s of scenes) {
+    if (audioRequest(s)) {
+      voiced.push(s.id);
+      const v = reported.get(s.id);
+      total += Number.isFinite(v) && v > 0 ? v : Number(s?.durationSec) || 0;
+    } else {
+      total += Number(s?.durationSec) || 0;
+    }
+  }
+  return {total, voiced};
+}
+
 // Compare a probe against the timeline and ratio the run was created from.
-export function checkProbe(probe, {timeline, ratio}) {
+// `audio` is what the runner measured from the WAVs it generated, one {sceneId, finalSec} per voiced
+// scene; without it a timeline that asks for speech cannot be checked, so that is a refusal too.
+export function checkProbe(probe, {timeline, ratio, audio = null}) {
   const problems = [];
   if (!probe) return {ok: false, problems: [{code: 'PROBE_MISSING', message: 'the runner sent no ffprobe data'}]};
-  const scenes = Array.isArray(timeline?.scenes) ? timeline.scenes : [];
-  const expectedSec = scenes.reduce((a, s) => a + (Number(s?.durationSec) || 0), 0);
+  const {total: expectedSec, voiced} = expectedSeconds({timeline, audio});
   const tol = toleranceFor(expectedSec);
   if (probe.durationSec == null) problems.push({code: 'PROBE_NO_DURATION', message: 'the file reports no duration'});
   else if (expectedSec > 0 && Math.abs(probe.durationSec - expectedSec) > tol) {
@@ -66,8 +92,18 @@ export function checkProbe(probe, {timeline, ratio}) {
   if (probe.video?.fps && Math.abs(probe.video.fps - fps) > 0.01) {
     problems.push({code: 'FPS_MISMATCH', message: `the file is ${probe.video.fps}fps, the timeline is ${fps}fps`, expected: fps, actual: probe.video.fps});
   }
-  // audio is optional, but when the timeline has a voice scene the file must carry audio
-  const wantsAudio = scenes.some((s) => s?.audio || s?.voice || s?.type === 'voice');
-  if (wantsAudio && !probe.audio) problems.push({code: 'AUDIO_MISSING', message: 'the timeline asks for a voice and the file has no audio stream'});
+  // Audio is optional, but a scene with a tts-piper voice (audio.kind === 'tts') means the file must
+  // carry an audio stream, and the runner must have reported the length it rendered each voice at.
+  if (voiced.length) {
+    if (!Array.isArray(audio)) {
+      problems.push({code: 'AUDIO_REPORT_MISSING', message: `the timeline asks for a voice in ${voiced.join(', ')} and the runner sent no audio lengths to check the file against`});
+    }
+    if (!probe.audio) problems.push({code: 'AUDIO_MISSING', message: `the timeline asks for a voice in ${voiced.join(', ')} and the file has no audio stream`});
+    // The audio stream spans the whole file (Remotion pads the gaps with silence), so a stream that
+    // stops short means the voice was cut off.
+    else if (probe.audio.durationSec != null && probe.audio.durationSec + 0.25 < expectedSec) {
+      problems.push({code: 'AUDIO_SHORT', message: `the audio stream is ${probe.audio.durationSec}s but the file should run ${expectedSec.toFixed(2)}s`, expected: expectedSec, actual: probe.audio.durationSec});
+    }
+  }
   return {ok: problems.length === 0, problems};
 }

@@ -1,4 +1,6 @@
 // Full timeline validation. Every problem names the field and the reason.
+import {AUDIO_KINDS, AUDIO_LIMITS, DEFAULT_VOICE} from './audio.mjs';
+import {EXCLUDED_VOICES, VOICES} from './piper.mjs';
 // Returns {ok, problems:[{severity, code, field, message}]}. ok === no errors.
 export const RATIOS = ['9x16', '16x9', '1x1', '4x5'];
 export const RATIO_KEYS = ['9:16', '16:9', '1:1', '4:5'];
@@ -20,7 +22,8 @@ const ID = /^[A-Za-z0-9_-]{1,40}$/;
 const THEME_KEYS = ['bg1', 'bg2', 'accent', 'text', 'muted'];
 const META_KEYS = ['title', 'lang', 'dir', 'fps'];
 const TOP_KEYS = ['meta', 'theme', 'scenes'];
-const SCENE_KEYS = ['id', 'type', 'durationSec', 'kicker', 'text', 'textByRatio', 'items'];
+const SCENE_KEYS = ['id', 'type', 'durationSec', 'kicker', 'text', 'textByRatio', 'items', 'audio'];
+const AUDIO_KEYS = ['kind', 'text', 'voice', 'speed', 'tailPadSec'];
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v) => typeof v === 'string' && v.trim().length > 0;
@@ -122,6 +125,37 @@ export function validateTimeline(tl) {
         if (!RATIO_KEYS.includes(k)) err('SCENE_RATIO_KEY_INVALID', `${at}.textByRatio.${k}`, `${at}.textByRatio.${k}: "${k}" is not a ratio, use one of ${RATIO_KEYS.join(', ')}`);
         else if (typeof v !== 'string' || v.trim() === '') err('SCENE_RATIO_TEXT_EMPTY', `${at}.textByRatio.${k}`, `${at}.textByRatio.${k} must be a non-empty string`);
         else if (textLimit && v.length > textLimit) err('SCENE_RATIO_TEXT_TOO_LONG', `${at}.textByRatio.${k}`, `${at}.textByRatio.${k} is ${v.length} characters, the limit is ${textLimit}`);
+      }
+    }
+    // audio: the voice for this scene. Checked here so a bad request is refused before a render
+    // starts; the length of the generated WAV is what the renderer uses for durationSec.
+    if (s.audio !== undefined) {
+      const a = s.audio;
+      if (!isObj(a)) err('SCENE_AUDIO_TYPE', `${at}.audio`, `${at}.audio must be an object such as {"kind":"tts","text":"..."}`);
+      else {
+        if (!AUDIO_KINDS.includes(a.kind)) {
+          err('SCENE_AUDIO_KIND', `${at}.audio.kind`, `${at}.audio.kind is ${JSON.stringify(a.kind)}, it must be ${AUDIO_KINDS.map((k) => `"${k}"`).join(' or ')} (the only node the renderer can voice today)`);
+        }
+        if (!isStr(a.text)) err('SCENE_AUDIO_TEXT_MISSING', `${at}.audio.text`, `${at}.audio.text is required: it is the line the voice speaks`);
+        else if (a.text.length > AUDIO_LIMITS.text) err('SCENE_AUDIO_TEXT_TOO_LONG', `${at}.audio.text`, `${at}.audio.text is ${a.text.length} characters, the limit for one scene is ${AUDIO_LIMITS.text}`);
+        if (a.voice !== undefined) {
+          if (typeof a.voice !== 'string' || a.voice.trim() === '') err('SCENE_AUDIO_VOICE_TYPE', `${at}.audio.voice`, `${at}.audio.voice must be a voice id`);
+          else if (!VOICES[a.voice]) {
+            const excluded = EXCLUDED_VOICES[a.voice] ? `; ${a.voice} is excluded because ${EXCLUDED_VOICES[a.voice]}` : '';
+            err('SCENE_AUDIO_VOICE_UNSUPPORTED', `${at}.audio.voice`, `${at}.audio.voice is ${JSON.stringify(a.voice)}; offered: ${Object.keys(VOICES).join(', ') || DEFAULT_VOICE}${excluded}`);
+          }
+        }
+        if (a.speed !== undefined) {
+          const sp = a.speed;
+          if (typeof sp !== 'number' || !Number.isFinite(sp)) err('SCENE_AUDIO_SPEED_TYPE', `${at}.audio.speed`, `${at}.audio.speed is ${JSON.stringify(sp)}, it must be a number between ${AUDIO_LIMITS.speed.min} and ${AUDIO_LIMITS.speed.max}`);
+          else if (sp < AUDIO_LIMITS.speed.min || sp > AUDIO_LIMITS.speed.max) err('SCENE_AUDIO_SPEED_RANGE', `${at}.audio.speed`, `${at}.audio.speed is ${sp}, the allowed range is ${AUDIO_LIMITS.speed.min} to ${AUDIO_LIMITS.speed.max}`);
+        }
+        if (a.tailPadSec !== undefined) {
+          const tp = a.tailPadSec;
+          if (typeof tp !== 'number' || !Number.isFinite(tp)) err('SCENE_AUDIO_TAIL_TYPE', `${at}.audio.tailPadSec`, `${at}.audio.tailPadSec is ${JSON.stringify(tp)}, it must be a number of seconds`);
+          else if (tp < AUDIO_LIMITS.tailPadSec.min || tp > AUDIO_LIMITS.tailPadSec.max) err('SCENE_AUDIO_TAIL_RANGE', `${at}.audio.tailPadSec`, `${at}.audio.tailPadSec is ${tp}, the allowed range is ${AUDIO_LIMITS.tailPadSec.min} to ${AUDIO_LIMITS.tailPadSec.max} seconds`);
+        }
+        for (const k of Object.keys(a)) if (!AUDIO_KEYS.includes(k)) warn('UNKNOWN_AUDIO_FIELD', `${at}.audio.${k}`, `unknown audio field "${at}.audio.${k}" is ignored`);
       }
     }
     for (const k of Object.keys(s)) if (!SCENE_KEYS.includes(k)) warn('UNKNOWN_SCENE_FIELD', `${at}.${k}`, `unknown scene field "${at}.${k}" is ignored`);

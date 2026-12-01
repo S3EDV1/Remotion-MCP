@@ -1,5 +1,5 @@
 import React from 'react';
-import {AbsoluteFill, Sequence, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
+import {AbsoluteFill, Audio, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {loadFont} from '@remotion/google-fonts/Cairo';
 import type {Props, Scene, Timeline} from './types';
 import type {Template} from './templates';
@@ -73,6 +73,9 @@ export const Main: React.FC<Props & {template: Template}> = ({timeline, template
         const dur = Math.round(sc.durationSec * fps);
         const el = (
           <Sequence key={sc.id} from={from} durationInFrames={dur}>
+            {/* The voice starts where its scene starts. src is filled in by the renderer, which
+                writes the WAV into the task's own public folder and sets the scene length from it. */}
+            {sc.audio?.src ? <Audio src={staticFile(sc.audio.src)} /> : null}
             <SceneView scene={sc} tl={timeline} t={template} frames={dur} />
           </Sequence>
         );

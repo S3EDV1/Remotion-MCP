@@ -1,0 +1,11 @@
+{
+  "meta": {"title": "صوت من Piper", "lang": "ar", "dir": "rtl", "fps": 30},
+  "theme": {"bg1": "#0b1020", "bg2": "#1b2a55", "accent": "#5eead4", "text": "#ffffff", "muted": "#b6c2e2"},
+  "scenes": [
+    {"id": "s1", "type": "title", "durationSec": 3, "kicker": "اختبار الصوت", "text": "صوت حقيقي داخل الفيديو"},
+    {"id": "s2", "type": "text", "durationSec": 3, "kicker": "الجملة", "text": "الجملة دي اتولّدت من نص",
+     "audio": {"kind": "tts", "text": "هذا اختبار حقيقي للصوت داخل الفيديو. الجملة وُلّدت بالكامل بواسطة Piper.", "voice": "ar_JO-clartts-medium", "speed": 1}},
+    {"id": "s3", "type": "outro", "durationSec": 3, "kicker": "النتيجة", "text": "صورة وصوت في ملف واحد",
+     "audio": {"kind": "tts", "text": "والنتيجة فيديو واحد فيه الصورة والصوت مع بعض.", "speed": 1}}
+  ]
+}

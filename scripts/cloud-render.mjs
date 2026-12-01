@@ -105,13 +105,17 @@ async function renderRunInner(runId, ratioFromRun) {
   const final = await renderTask({...task, state: 'running'}, {onProgress: ({progress}) => { if (progress - last >= 20) { last = progress; report(runId, {status: 'running', progress}); } }});
   if (final.state !== 'done') return fail(final.error?.code || 'RENDER_FAILED', final.error?.message || 'render failed');
 
+  // what the renderer measured from each generated WAV, so the Worker can add up the length the file
+  // should have (a voiced scene has no fixed length in the snapshot)
+  const audio = final.audio?.scenes?.map((s) => ({sceneId: s.sceneId, audioSec: s.audioSec, finalSec: s.finalSec})) || null;
+
   let probe;
   try {
     probe = await probeFile(task.outputPath);
   } catch (e) {
     return fail(e.code || 'PROBE_FAILED', e.message);
   }
-  const verdict = checkProbe(probe, {timeline: snap.timeline, ratio: snap.ratio || ratio});
+  const verdict = checkProbe(probe, {timeline: snap.timeline, ratio: snap.ratio || ratio, audio});
   if (!verdict.ok) return fail('OUTPUT_MISMATCH', verdict.problems.map((p) => `${p.code}: ${p.message}`).join('; '));
   console.log('probe', JSON.stringify({durationSec: probe.durationSec, size: probe.sizeBytes, fps: probe.video?.fps, codec: probe.video?.codec, audio: probe.audio?.codec || null}));
 
@@ -121,7 +125,7 @@ async function renderRunInner(runId, ratioFromRun) {
   if (up.status === 413) return fail('UPLOAD_TOO_BIG', 'the Worker refused the MP4: it is over the deployment size cap');
   if (!up.ok) return fail('UPLOAD_FAILED', `upload returned ${up.status}`);
   const {r2Key} = await up.json();
-  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds, probe});
+  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds, probe, audio});
 }
 
 const loopArg = process.argv.indexOf('--loop');

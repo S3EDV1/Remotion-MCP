@@ -182,5 +182,30 @@ CC BY 4.0: credit the voice, the ClArTTS dataset (https://www.clartts.com/) and 
 Whether audio generated from a model trained on recordings can be used commercially is not settled by
 either licence; the Piper project says as much. This is a description of the licences, not legal advice.
 
-The node is registered as `tts-piper` with status `implemented`: the audio it produces is real, but no
-render consumes it yet, so it is not `tested`.
+The node is registered as `tts-piper` with status `tested`: a scene with a voice is rendered with its
+audio, and a render is probed for an audio stream (see below).
+
+### A voice inside a scene
+
+A scene can carry a voice:
+
+    {"id": "s2", "type": "text", "durationSec": 2, "text": "سطر على الشاشة",
+     "audio": {"kind": "tts", "text": "الجملة اللي تتقرأ", "voice": "ar_JO-clartts-medium", "speed": 1}}
+
+Before the renderer starts, `core/audio.mjs` synthesises every voiced scene into the task's own folder
+(`data/tasks/<id>/public/audio/<scene>.wav`), writes `<scene>.wav.licence.json` beside it plus one
+`audio-licences.json` for the whole task, and sets the scene length from the WAV header plus a 0.35 s tail
+(`tailPadSec`, 0 to 5). The submitted timeline is never modified: the prepared copy is what Remotion
+renders, and `--public-dir` points at that task's folder so two renders never share an audio file.
+A scene whose declared `durationSec` disagrees with the audio is recorded as adjusted in the task record,
+and the run's `audio` field lists what was measured. If the engine or the voice is missing the task fails
+with `AUDIO_FAILED` naming the scene: a voice is never silently replaced by a silent scene.
+
+The runner ffprobes the finished MP4, and the Worker refuses to call a run done unless the file carries an
+audio stream and matches the lengths the runner measured from the WAVs (`AUDIO_MISSING`,
+`AUDIO_REPORT_MISSING`, `AUDIO_SHORT`, `DURATION_MISMATCH`).
+
+Try it: `node scripts/render.mjs --timeline timelines/voice-ar.json --ratio 9x16 --out out/voice.mp4`.
+
+Limits, plainly: nobody has listened to the output and judged the voice; `speed` is Piper's length scale
+(0.5 to 2), not a quality setting; the audio in the MP4 is AAC, muxed by Remotion's h264 render.

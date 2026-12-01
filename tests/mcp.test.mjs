@@ -198,7 +198,7 @@ test('nodes_types reports what this build can execute, not what the plan wishes'
   assert.equal(byId['text-on-scene'], 'tested');
   assert.equal(byId['render-video'], 'tested');
   assert.equal(byId['script-to-scenes'], 'planned');
-  assert.equal(byId['tts-piper'], 'implemented', 'the Piper node is real code with tests, not a plan entry');
+  assert.equal(byId['tts-piper'], 'tested', 'the renderer now voices a scene and a render is probed for its audio stream');
   assert.equal(r.summary.shipped, 16);
   assert.match(r.summary.note, /registered/);
 });
