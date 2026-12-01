@@ -1,3 +1,4 @@
-# APP_PASSWORD=optional-shared-password
+# Set APP_PASSWORD, or the API refuses every call. For a throwaway local run only: ALLOW_OPEN=true
+APP_PASSWORD=local-dev-password
 CALLBACK_SECRET=long-random-string
 GITHUB_TOKEN=

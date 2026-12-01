@@ -49,14 +49,15 @@ name, id and secret is yours. Free Cloudflare plan is enough to start.
 4. `npx wrangler d1 execute remotion-mcp --remote --file schema.sql`.
 5. Set secrets: `npx wrangler secret put CALLBACK_SECRET` and `GITHUB_TOKEN`
    (fine-grained, Actions write on your render repo only). Set `RENDER_REPO` in `wrangler.toml`.
-   Optional: `npx wrangler secret put APP_PASSWORD` to protect your URL (see Access).
+   Required in practice: `npx wrangler secret put APP_PASSWORD` (without it, or `ALLOW_OPEN=true`, the API stays closed; see Access).
 6. `npx wrangler deploy`.
 
 Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
 Tests (no Cloudflare account needed): `npm run test:cloud`.
 
-**Access:** there are no accounts or login. One optional shared password: set `APP_PASSWORD` and
-every API call must send it in the `x-app-password` header; leave it unset and the app is open.
+**Access:** there are no accounts or login. One shared password: set `APP_PASSWORD` and
+every API call must send it in the `x-app-password` header. Leave it unset and the API refuses
+everything unless you set `ALLOW_OPEN=true` to run open on purpose.
 It exists so a stranger who finds your URL cannot burn your GitHub Actions minutes.
 No shared data between deployments.
 Without a render-repo token the API says `not-dispatched` honestly and keeps the run queued.
@@ -95,8 +96,9 @@ are served with `x-content-type-options: nosniff` and a `content-disposition` fi
 One render runs at a time: the run row is inserted with a single conditional statement, so a
 second request gets `409 RENDER_ACTIVE` instead of a second render. A run that could not be
 dispatched is marked `failed` with `NOT_DISPATCHED`, so it never holds that slot.
-Rendering is refused (`403 GATE_REQUIRED`) unless `APP_PASSWORD` is set, or you set
-`ALLOW_OPEN=true` on purpose.
+With neither `APP_PASSWORD` nor `ALLOW_OPEN=true`, the cloud API refuses every call
+(`503 GATE_REQUIRED`) except the health check and the signed runner routes. Set a password, or
+set `ALLOW_OPEN=true` on purpose.
 
 **Run the renderer anywhere.** `scripts/cloud-render.mjs` is a plain Node script: GitHub Actions
 is only one way to start it. It needs `API_URL` and `CALLBACK_SECRET`, never Cloudflare keys.

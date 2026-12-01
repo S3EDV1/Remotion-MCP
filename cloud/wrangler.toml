@@ -24,13 +24,14 @@ RENDER_REF = "main"
 # Optional caps (defaults shown): MAX_DURATION_SEC 180, MAX_SCENES 40,
 # MAX_OUTPUT_BYTES 50 MB, MAX_ASSET_BYTES 25 MB, MAX_STORAGE_BYTES 2 GB,
 # MAX_DAILY_RENDERS 20, RETENTION_DAYS 30, STALE_RUN_MINUTES 45.
-# ALLOW_OPEN=true lets an open deployment render; RENDER_KILL_SWITCH=true stops renders.
+# With neither APP_PASSWORD nor ALLOW_OPEN=true the API refuses every call (503 GATE_REQUIRED).
+# ALLOW_OPEN=true runs an open deployment on purpose; RENDER_KILL_SWITCH=true stops renders.
 
 [triggers]
 # Retention + stale-run reaping once a day. `wrangler deploy` picks this up.
 crons = ["17 3 * * *"]
 
 # Secrets (never commit): set with `npx wrangler secret put NAME`
-#   APP_PASSWORD              optional shared password; leave unset to keep the app open
+#   APP_PASSWORD              shared password (recommended); without it the API stays closed unless ALLOW_OPEN=true
 #   CALLBACK_SECRET           shared HMAC secret with the render workflow
 #   GITHUB_TOKEN              fine-grained token, Actions:write on the render repo only

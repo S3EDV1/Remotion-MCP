@@ -5,6 +5,7 @@ import worker from '../src/index.mjs';
 import {sign} from '../src/hmac.mjs';
 import {cleanup} from '../src/retention.mjs';
 import {reapStale} from '../src/reaper.mjs';
+import {setupReport} from '../src/setup.mjs';
 import {mkEnv, makeDB, makeBucket} from './helpers.mjs';
 
 const BASE = 'https://api.test';
@@ -58,14 +59,46 @@ test('gated deployment still accepts the HMAC-signed runner callback without the
   assert.equal(r.status, 404); // passed signature + gate, run simply does not exist
 });
 
-test('rendering needs the password gate, or an explicit ALLOW_OPEN=true', async () => {
+test('the gate fails closed: no password and no ALLOW_OPEN means every /api route refuses, except health and the signed runner routes', async () => {
   const bare = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret'};
-  const {project} = await (await call(bare, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
-  const r = await call(bare, `/api/projects/${project.id}/render`, {method: 'POST', body: {}});
-  assert.equal(r.status, 403);
-  assert.equal((await r.json()).code, 'GATE_REQUIRED');
-  const allowed = {...bare, ALLOW_OPEN: 'true'};
-  assert.equal((await call(allowed, `/api/projects/${project.id}/render`, {method: 'POST', body: {}})).status, 202);
+  for (const [method, path] of [['GET', '/api/projects'], ['POST', '/api/projects'], ['GET', '/api/runs'], ['GET', '/api/setup'], ['GET', '/api/nodes'], ['POST', '/api/maintenance/cleanup'], ['GET', '/api/assets/x'], ['GET', '/api/projects/abc'], ['POST', '/api/projects/abc/render'], ['GET', '/api/runs/abc/video']]) {
+    const r = await call(bare, path, {method, body: method === 'POST' ? {timeline: TL} : undefined});
+    assert.equal(r.status, 503, `${method} ${path} must be refused`);
+    assert.equal((await r.json()).code, 'GATE_REQUIRED', `${method} ${path} names the reason`);
+  }
+  // a wrong or missing password header does not open a closed gate either
+  assert.equal((await call(bare, '/api/projects', {headers: {'x-app-password': ''}})).status, 503);
+  assert.equal((await call(bare, '/api/projects', {headers: {'x-app-password': 'anything'}})).status, 503);
+  // health stays reachable and says why the API is closed
+  const h = await call(bare, '/api/health');
+  assert.equal(h.status, 200);
+  const hb = await h.json();
+  assert.equal(hb.gate, false);
+  assert.equal(hb.gateMode, 'closed');
+  // the signed runner callback keeps its own HMAC check (not the gate)
+  const raw = JSON.stringify({runId: 'run-does-not-exist-1', ts: Date.now(), status: 'running'});
+  const cb = await call(bare, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign('cb-secret', raw)}});
+  assert.equal(cb.status, 404);
+  // runner routes without a signature are refused by their own check, not served
+  assert.notEqual((await call(bare, '/api/runner/claim', {method: 'POST', body: {}})).status, 200);
+});
+
+test('ALLOW_OPEN=true opens it on purpose; a password turns the gate on; each state is reported by health', async () => {
+  const open = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', ALLOW_OPEN: 'true'};
+  assert.equal((await call(open, '/api/projects')).status, 200);
+  assert.equal((await (await call(open, '/api/health')).json()).gateMode, 'open');
+  const {project} = await (await call(open, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
+  assert.equal((await call(open, `/api/projects/${project.id}/render`, {method: 'POST', body: {}})).status, 202);
+  const pw = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', APP_PASSWORD: 'shared-pw'};
+  assert.equal((await (await call(pw, '/api/health')).json()).gateMode, 'password');
+  assert.equal((await call(pw, '/api/projects')).status, 401);
+  assert.equal((await call(pw, '/api/projects', {headers: {'x-app-password': 'shared-pw'}})).status, 200);
+  // a password wins over ALLOW_OPEN: still gated
+  const both = {...pw, ALLOW_OPEN: 'true'};
+  assert.equal((await call(both, '/api/projects')).status, 401);
+  // an empty-string password is not a password
+  const empty = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', APP_PASSWORD: ''};
+  assert.equal((await call(empty, '/api/projects')).status, 503);
 });
 
 test('create project, render, reload: project and run history survive, and an undispatched run is failed, not queued forever', async () => {
@@ -250,7 +283,9 @@ test('runner flow: signed snapshot fetch with its hash, signed upload through th
 
 test('setup report reads real presence and never leaks values', async () => {
   const bare = {DB: {}, BUCKET: {}};
-  const r1 = await (await call(bare, '/api/setup')).json();
+  // a closed gate refuses /api/setup itself, so the empty case reads the report directly
+  assert.equal((await call(bare, '/api/setup')).status, 503);
+  const r1 = setupReport(bare);
   assert.equal(r1.ready, false);
   assert.equal(r1.items.find((i) => i.id === 'github').status, 'missing');
   assert.equal(r1.items.find((i) => i.id === 'render-gate').status, 'missing');

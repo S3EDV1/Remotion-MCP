@@ -1,6 +1,7 @@
 // The only access check in the app. No accounts, no sessions.
-// Off by default: when APP_PASSWORD is unset or empty, everything is open.
-// To turn it on, set APP_PASSWORD. To turn it off, remove it.
+// Fails closed: with neither APP_PASSWORD nor ALLOW_OPEN=true, every /api route
+// except the health check and the HMAC-signed runner routes answers 503 GATE_REQUIRED.
+// An open deployment has to be asked for out loud (ALLOW_OPEN=true).
 // The password travels in the `x-app-password` header only: never a query
 // parameter, so it never lands in a URL, a log line or a Referer.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -10,10 +11,20 @@ async function digest(value) {
   return new Uint8Array(bytes);
 }
 
+const flag = (v) => ['1', 'true', 'yes', 'on'].includes(String(v ?? '').trim().toLowerCase());
+
+// 'password' = a password is set; 'open' = no password and the owner said so; 'closed' = neither.
+export function gateMode(env) {
+  if (typeof env.APP_PASSWORD === 'string' ? env.APP_PASSWORD.length > 0 : Boolean(env.APP_PASSWORD)) return 'password';
+  return flag(env.ALLOW_OPEN) ? 'open' : 'closed';
+}
+
 // Constant-time: compare fixed-length digests, never the raw strings.
 export async function gateOk(request, env) {
+  const mode = gateMode(env);
+  if (mode === 'open') return true;
+  if (mode === 'closed') return false;
   const want = env.APP_PASSWORD;
-  if (!want) return true;
   const got = request.headers.get('x-app-password') || '';
   const [a, b] = await Promise.all([digest(got), digest(want)]);
   let diff = a.length ^ b.length;

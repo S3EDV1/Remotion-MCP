@@ -5,7 +5,7 @@
 // Guardrails live here, server-side, because this is the only place a client
 // cannot edit: one active render, duration/size/daily caps, a kill switch, and
 // a signed callback that cannot be replayed.
-import {gateOk} from './gate.mjs';
+import {gateOk, gateMode} from './gate.mjs';
 import {verify} from './hmac.mjs';
 import {setupReport} from './setup.mjs';
 import {limits, timelineCost, publicLimits, ACTIVE_STATUSES} from './limits.mjs';
@@ -163,7 +163,7 @@ async function requestRender(request, env, projectId, baseUrl) {
 
   // An open deployment is a stranger's render minutes. Rendering needs a gate,
   // or an owner who said out loud that they accept an open one.
-  if (!env.APP_PASSWORD && !lim.allowOpen) {
+  if (gateMode(env) === 'closed') {
     return bad('set APP_PASSWORD before rendering, or set ALLOW_OPEN=true if you really want an open deployment', 403, {code: 'GATE_REQUIRED'});
   }
   if (lim.killed) return bad('renders are switched off on this deployment (RENDER_KILL_SWITCH)', 503, {code: 'KILL_SWITCH'});
@@ -511,18 +511,22 @@ export default {
 
     // mcp: false is a capability flag, not a failure: this Worker has no MCP surface yet,
     // so the editor shows "not available on this host" instead of a broken tool list.
-    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), mode: renderMode(env), caps: publicLimits(env), mcp: false});
+    if (path === '/api/health') return json({ok: true, gate: gateMode(env) === 'password', gateMode: gateMode(env), mode: renderMode(env), caps: publicLimits(env), mcp: false});
     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
     if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);
 
-    // The one and only access check. Off unless APP_PASSWORD is set.
-    if (path.startsWith('/api/') && !(await gateOk(request, env))) return bad('password required', 401);
+    // The one and only access check. Closed unless APP_PASSWORD or ALLOW_OPEN=true is set:
+    // a Worker that was deployed without either answers nothing, instead of everything.
+    if (path.startsWith('/api/')) {
+      if (gateMode(env) === 'closed') return bad('this deployment has no access gate: set APP_PASSWORD (recommended), or ALLOW_OPEN=true to run open on purpose', 503, {code: 'GATE_REQUIRED'});
+      if (!(await gateOk(request, env))) return bad('password required', 401);
+    }
 
     if (path === '/api/setup') {
       const report = setupReport(env, {mode: renderMode(env)});
       const lim = limits(env);
-      return json({ok: true, ...report, renderReady: report.ready && (Boolean(env.APP_PASSWORD) || lim.allowOpen)});
+      return json({ok: true, ...report, renderReady: report.ready && gateMode(env) !== 'closed'});
     }
     if (path === '/api/nodes') return json({ok: true, ...registry()});
     if (path === '/api/projects' && method === 'GET') return listProjects(env);
