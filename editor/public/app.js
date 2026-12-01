@@ -72,18 +72,24 @@ const frames = () => Math.round(totalSec() * (S.tl.meta.fps || 30));
 // ---------- console bar ----------
 function consoleBar() {
   const w = S.worker;
-  const lampCls = w.alive ? (S.tasks.some((t) => t.state === 'running') ? 'lamp busy' : 'lamp on') : 'lamp';
-  const lampTxt = w.alive ? (S.tasks.some((t) => t.state === 'running') ? 'العامل بيرندر' : 'العامل متصل') : 'الرندر غير متصل';
+  const busy = S.tasks.some((t) => t.state === 'running');
+  const lampCls = w.alive ? (busy ? 'lamp busy' : 'lamp on') : 'lamp';
+  const lampTxt = w.alive ? (busy ? 'العامل بيرندر' : 'العامل متصل') : 'الرندر غير متصل';
   const on = (r) => (S.route === r ? 'on' : '');
   return `
   <header class="console">
-    <div class="brand">مو<b>ن</b>تاج</div>
+    <div class="brand">مو<b>ن</b>تاج<span class="brand-sub">FLATBED 35MM</span></div>
     <nav>
       <a href="#/editor" class="${on('/editor')}">طاولة المونتاج</a>
       <a href="#/projects" class="${on('/projects')}">المشاريع</a>
       <a href="#/tasks" class="${on('/tasks')}">سجل المهام</a>
     </nav>
     <div class="spacer"></div>
+    <div class="leds">
+      <span class="led on"><i></i>PWR</span>
+      <span class="led ${busy ? 'busy' : ''}"><i></i>WRK</span>
+      <span class="led ${w.alive ? 'on' : ''}"><i></i>ENG</span>
+    </div>
     <span class="${lampCls}"><i></i>${lampTxt}</span>
   </header>`;
 }
@@ -91,6 +97,12 @@ function consoleBar() {
 // ---------- film strip ----------
 function strip() {
   const holeRow = (wd) => `<svg class="holes" width="${wd}" height="12" viewBox="0 0 ${wd} 12" aria-hidden="true"><rect x="${(wd - 10) / 2}" y="0" width="10" height="12" rx="2"/></svg>`;
+  const reel = (side) => `<svg class="reel ${S.tasks.some((t) => t.state === 'running') ? 'spin' : ''} ${side}" viewBox="0 0 80 80" aria-hidden="true">
+    <circle cx="40" cy="40" r="37" class="reel-rim"/>
+    <circle cx="40" cy="40" r="30" class="reel-face"/>
+    ${[0, 72, 144, 216, 288].map((a) => `<rect x="35" y="14" width="10" height="16" rx="4" class="reel-win" transform="rotate(${a} 40 40)"/>`).join('')}
+    <circle cx="40" cy="40" r="7" class="reel-hub"/>
+  </svg>`;
   const cells = S.tl.scenes.map((sc, i) => `
     <div class="cell-wrap">
       ${holeRow(132)}
@@ -99,25 +111,29 @@ function strip() {
         <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
         <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
         <span class="fd">${sc.durationSec || 0}ث · ${SCENE_TYPES[sc.type] || sc.type}</span>
+        <span class="fcode">35MM ▸ SC ${String(i + 1).padStart(2, '0')}</span>
       </div>
       ${holeRow(132)}
     </div>`).join('');
   return `
   <div class="strip-wrap">
     <div class="strip">
+      ${reel('feed')}
       ${cells}
       <div class="cell-wrap">
         ${holeRow(60)}
         <button class="frame-add" data-act="add-scene" title="أضف مشهد">+</button>
         ${holeRow(60)}
       </div>
+      ${reel('takeup')}
     </div>
     <div class="counters">
-      <span>المشاهد <b>${S.tl.scenes.length}</b></span>
-      <span>المدة <b>${fmt(totalSec())}</b></span>
-      <span>الإطارات <b>${frames()}</b></span>
-      <span>المعاينة <b>${RATIO_LABEL[S.ratio]}</b></span>
-      ${S.dirty ? '<span style="color:var(--red-lit)">تعديلات غير محفوظة</span>' : ''}
+      <span class="cnt">المشاهد <span class="odo">${String(S.tl.scenes.length).padStart(2, '0')}</span></span>
+      <span class="cnt">المدة <span class="odo">${fmt(totalSec())}</span></span>
+      <span class="cnt">الإطارات <span class="odo">${String(frames()).padStart(4, '0')}</span></span>
+      <span class="cnt">المعاينة <span class="odo wide">${RATIO_LABEL[S.ratio]}</span></span>
+      <span class="cnt latin">FT ${Math.round(totalSec() * 1.5)}+${Math.round((totalSec() % 1) * 24)}FR</span>
+      ${S.dirty ? '<span class="cnt dirty">● تعديلات غير محفوظة</span>' : ''}
     </div>
   </div>`;
 }
@@ -136,9 +152,11 @@ function gate() {
       ? (sc.items || []).map((it) => `<div class="pv-item" style="font-size:${bodySize - 2}px;color:${th.text};border-color:${th.accent}">${esc(it)}</div>`).join('')
       : `<div class="pv-text" style="font-size:${mainSize}px;color:${th.text}">${esc(sc.textByRatio?.[RATIO_KEY[S.ratio]] || sc.text || '')}</div>`}
   ` : '<div class="pv-text">مفيش مشاهد</div>';
+  const fr = Math.round((S.scrub % 1) * (S.tl.meta.fps || 30));
+  const led = `00:0${Math.floor(S.scrub / 60)}:${String(Math.floor(S.scrub % 60)).padStart(2, '0')}:${String(fr).padStart(2, '0')}`;
   return `
   <div class="gate">
-    <div class="gate-head"><span class="dot"></span>بوابة الفحص · معاينة تقريبية — الشكل النهائي بيتحدد في الرندر</div>
+    <div class="gate-head"><span class="dot"></span>بوابة الفحص · معاينة تقريبية — الشكل النهائي بيتحدد في الرندر<span class="ledtc">${led}</span></div>
     <div class="gate-view">
       <div class="screen-mount">
         <svg class="reg-marks" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -149,6 +167,8 @@ function gate() {
           <path d="M50 47 L50 53 M47 50 L53 50" vector-effect="non-scaling-stroke" class="cross"/>
         </svg>
         <div class="screen ${cls}" lang="ar" dir="rtl" style="background:linear-gradient(160deg, ${th.bg1}, ${th.bg2})">
+          <div class="scanlines" aria-hidden="true"></div>
+          <div class="grain" aria-hidden="true"></div>
           ${body}
           <span class="approx">معاينة تقريبية</span>
         </div>
@@ -164,7 +184,7 @@ function gate() {
           const x2 = 30 + 21 * Math.cos(a), y2 = 30 + 21 * Math.sin(a);
           return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="dial-tick"/>`;
         }).join('')}
-        <line x1="30" y1="30" x2="44" y2="16" class="dial-needle"/>
+        <line x1="30" y1="30" x2="44" y2="16" class="dial-needle" transform="rotate(${(totalSec() ? (S.scrub / totalSec()) * 270 : 0).toFixed(1)} 30 30)"/>
         <circle cx="30" cy="30" r="3" class="dial-hub"/>
       </svg>
       <input type="range" min="0" max="${totalSec()}" step="0.1" value="${S.scrub}" data-input="scrub">
@@ -225,11 +245,28 @@ function ribbons() {
   const tot = totalSec() || 1;
   const pics = S.tl.scenes.map((sc, i) => `<div class="clip pic ${i === S.sel ? 'sel' : ''}" data-scene="${i}" style="width:${Math.max(6, (sc.durationSec / tot) * 100)}%">${i + 1}</div>`).join('');
   const tits = S.tl.scenes.map((sc, i) => `<div class="clip tit ${i === S.sel ? 'sel' : ''}" data-scene="${i}" style="width:${Math.max(6, (sc.durationSec / tot) * 100)}%">${esc((sc.text || (sc.items || [])[0] || '').slice(0, 18))}</div>`).join('');
+  const secs = Math.max(1, Math.ceil(tot));
+  const rulerTicks = Array.from({length: secs * 10 + 1}, (_, i) => {
+    const pct = (i / (secs * 10)) * 100;
+    const big = i % 10 === 0;
+    return `<line x1="${pct}" y1="${big ? 0 : 6}" x2="${pct}" y2="12" class="${big ? 'rt-big' : 'rt'}" vector-effect="non-scaling-stroke"/>`;
+  }).join('');
+  const rulerNums = Array.from({length: Math.floor(secs / 5) + 1}, (_, i) =>
+    `<span class="rnum" style="right:${(i * 5 / secs) * 100}%">${i * 5}</span>`).join('');
+  const ph = Math.min(100, (S.scrub / tot) * 100);
   return `
   <div class="ribbons">
-    <div class="ribbon"><span class="rl">الصورة</span><div class="track">${pics}</div></div>
-    <div class="ribbon"><span class="rl">النصوص</span><div class="track">${tits}</div></div>
-    <div class="ribbon"><span class="rl">الصوت</span><div class="track"><div class="clip empty">الصوت في مرحلة لاحقة، المسار ده محجوز بس</div></div></div>
+    <div class="ruler">
+      <span class="rl"></span>
+      <div class="ruler-track">
+        <svg width="100%" height="12" viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true" style="transform:scaleX(-1)">${rulerTicks}</svg>
+        ${rulerNums}
+        <div class="playhead" style="right:${ph.toFixed(2)}%"><i></i></div>
+      </div>
+    </div>
+    <div class="ribbon"><span class="rl">الصورة<i>PICTURE</i></span><div class="track">${pics}</div></div>
+    <div class="ribbon"><span class="rl">النصوص<i>TITLES</i></span><div class="track">${tits}</div></div>
+    <div class="ribbon"><span class="rl">الصوت<i>SOUND</i></span><div class="track"><div class="clip empty">الصوت في مرحلة لاحقة، المسار ده محجوز بس</div></div></div>
   </div>`;
 }
 
