@@ -99,6 +99,7 @@ const S = {
   menu: false,
   session: null,
   mcp: null,
+  confirm: null,
 };
 
 window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; S.menu = false; render(); });
@@ -199,6 +200,45 @@ async function doLogout() {
   render();
   await api('/api/logout', {});
   location.href = '/login.html';
+}
+
+// ---------- confirm dialog ----------
+// One dialog for every destructive action: bottom sheet on a phone, centred card
+// on a wider screen, flat scrim (no blur), focus starts on Cancel, Esc cancels,
+// and Tab stays inside. Nothing destructive happens until the second button.
+function askConfirm({title, body, ok, danger = false, run}) {
+  S.confirm = {title, body, ok, danger, run};
+  render();
+  const c = document.querySelector('.cdlg [data-cd="cancel"]');
+  if (c) c.focus();
+}
+function closeConfirm() {
+  S.confirm = null;
+  render();
+}
+function confirmHtml() {
+  const c = S.confirm;
+  if (!c) return '';
+  return `
+  <div class="scrim" data-cd="cancel"></div>
+  <div class="cdlg" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
+    <h4 id="cdTitle">${esc(c.title)}</h4>
+    <p id="cdBody">${esc(c.body)}</p>
+    <div class="cdrow">
+      <button class="btn ghost" data-cd="cancel">${L('cf.cancel')}</button>
+      <button class="btn ${c.danger ? 'danger-solid' : ''}" data-cd="ok">${esc(c.ok)}</button>
+    </div>
+  </div>`;
+}
+function trapTab(e) {
+  const box = document.querySelector('.cdlg');
+  if (!box) return;
+  const items = [...box.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
 
 // ---------- shell: top bar + bottom tabs ----------
@@ -715,8 +755,9 @@ function render() {
   const settingsRoute = S.route === '/settings' || S.route === '/setup';
   const isEditor = S.route === '/editor';
   const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : settingsRoute ? settingsPage() : isEditor ? editorPage() : homePage();
-  $('#app').innerHTML = `<div class="app ${isEditor ? 'wide' : ''}">${topBar()}<main>${page}</main>${bottomTabs()}</div>`;
+  $('#app').innerHTML = `<div class="app ${isEditor ? 'wide' : ''}">${topBar()}<main>${page}</main>${bottomTabs()}</div>${confirmHtml()}`;
   if ((S.route === '/settings' || S.route === '/setup') && cloudOn() && !S.setup) loadSetup();
+  if (S.confirm) { const c = document.querySelector('.cdlg [data-cd="cancel"]'); if (c) c.focus(); }
   if (S.route === '/settings' || S.route === '/setup') {
     paintTools();
     if (!S.tools.data && !S.tools.err && S.mcp !== false) loadTools();
@@ -726,6 +767,13 @@ function render() {
 function mutate(fn) { fn(); S.dirty = true; render(); }
 
 document.addEventListener('click', async (e) => {
+  const cd = e.target.closest('[data-cd]');
+  if (cd && S.confirm) {
+    const kind = cd.dataset.cd;
+    if (kind === 'cancel') { closeConfirm(); return; }
+    if (kind === 'ok') { const run = S.confirm.run; closeConfirm(); if (run) await run(); return; }
+  }
+  if (S.confirm) return; // the dialog is modal: nothing behind it reacts
   if (e.target.closest('#more')) { S.menu = !S.menu; render(); return; }
   if (S.menu && !e.target.closest('#appMenu')) { S.menu = false; render(); }
   const cell = e.target.closest('[data-scene]');
@@ -778,13 +826,20 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (act === 'cloud-clear') {
-    S.cloud = {url: '', password: ''};
-    S.cloudDraft = {url: '', password: ''};
-    saveCloud(S.cloud);
-    S.setup = null; S.tasks = []; S.projects = []; S.health = null;
-    await refreshState();
-    S.msg = {kind: 'note', text: L('m.backLocal')};
-    render(); return;
+    askConfirm({
+      title: L('cf.disconnect.t'), body: L('cf.disconnect.b', {url: S.cloud.url || '—'}),
+      ok: L('cf.disconnect.ok'), danger: true,
+      run: async () => {
+        S.cloud = {url: '', password: ''};
+        S.cloudDraft = {url: '', password: ''};
+        saveCloud(S.cloud);
+        S.setup = null; S.tasks = []; S.projects = []; S.health = null; S.mcp = null;
+        await refreshState();
+        S.msg = {kind: 'note', text: L('m.backLocal')};
+        render();
+      },
+    });
+    return;
   }
   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
   if (act === 'tools-retry') { await loadTools(true); return; }
@@ -794,14 +849,27 @@ document.addEventListener('click', async (e) => {
     S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: L('m.sceneN', {n})});
     S.sel = S.tl.scenes.length - 1;
   });
-  if (act === 'del-scene') mutate(() => { if (S.tl.scenes.length > 1) { S.tl.scenes.splice(S.sel, 1); S.sel = Math.max(0, S.sel - 1); } });
+  if (act === 'del-scene') {
+    if (S.tl.scenes.length <= 1) { S.msg = {kind: 'err', text: L('cf.lastScene')}; render(); return; }
+    askConfirm({
+      title: L('cf.scene.t'), body: L('cf.scene.b', {n: S.sel + 1}),
+      ok: L('cf.scene.ok'), danger: true,
+      run: () => mutate(() => { S.tl.scenes.splice(S.sel, 1); S.sel = Math.max(0, S.sel - 1); }),
+    });
+    return;
+  }
   if (act === 'dup-scene') mutate(() => {
     const c = JSON.parse(JSON.stringify(S.tl.scenes[S.sel]));
     c.id = `s${Date.now().toString(36)}`;
     S.tl.scenes.splice(S.sel + 1, 0, c); S.sel += 1;
   });
   if (act === 'dial') { S.scrub = Math.min(totalSec(), S.scrub + 1); const at = sceneAt(S.scrub); S.sel = at.i; render(); }
-  if (act === 'new') { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: L('m.newEmpty')}; render(); }
+  if (act === 'new') {
+    const startNew = () => { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: L('m.newEmpty')}; render(); };
+    if (!S.dirty) { startNew(); return; }
+    askConfirm({title: L('cf.new.t'), body: L('cf.new.b'), ok: L('cf.new.ok'), danger: true, run: startNew});
+    return;
+  }
   if (act === 'save') {
     if (cloudOn()) {
       const r = await saveProjectCloud();
@@ -934,6 +1002,11 @@ document.addEventListener('input', (e) => {
   else sc[f] = e.target.value;
 });
 document.addEventListener('keydown', (e) => {
+  if (S.confirm) {
+    if (e.key === 'Escape') { e.preventDefault(); closeConfirm(); return; }
+    if (e.key === 'Tab') trapTab(e);
+    return;
+  }
   if (e.key === 'Escape' && S.menu) { S.menu = false; render(); }
 });
 // re-render text-heavy views without losing focus mid-typing

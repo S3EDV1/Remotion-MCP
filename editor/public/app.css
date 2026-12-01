@@ -7,6 +7,18 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
 .latin{font-family:var(--mono)}
 .spacer{flex:1}
 
+/* confirm dialog: flat scrim (no blur), bottom sheet on a phone, centred card above */
+.scrim{position:fixed;inset:0;z-index:70;background:var(--scrim)}
+.cdlg{position:fixed;z-index:71;inset-inline:0;inset-block-end:0;display:grid;gap:var(--size-2);padding:var(--size-3);background:var(--panel);border:1px solid var(--line);border-start-start-radius:20px;border-start-end-radius:20px;box-shadow:var(--shadow-card);max-block-size:80vh;overflow:auto}
+.cdlg h4{font-size:var(--font-size-2);font-weight:var(--font-weight-7)}
+.cdlg p{font-size:13px;line-height:1.7;color:var(--bone-2)}
+.cdrow{display:flex;gap:var(--size-2);margin-block-start:var(--size-2)}
+.cdrow .btn{flex:1;min-block-size:var(--tap)}
+.btn.danger-solid{background:var(--accent);color:var(--accent-ink)}
+.btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+@media (min-width:600px){
+  .cdlg{inset:auto;inset-inline:0;inset-block-start:50%;margin-inline:auto;inline-size:min(92%,420px);transform:translateY(-50%);border-radius:var(--r-card)}
+}
 /* shell: the "..." menu, its items, and the toast */
 .top{position:relative}
 .morebtn{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;font-size:15px;cursor:pointer}

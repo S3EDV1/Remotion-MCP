@@ -20,6 +20,11 @@
 <button id="savebtn" class="ghost" title="حفظ المشروع">حفظ</button>
 <button id="go">ولّد</button>
 </div>
+<div id="cdlg" class="ui" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
+<div class="scrim" id="cdScrim"></div>
+<div class="cdbox"><b id="cdTitle">—</b><p id="cdBody">—</p>
+<div class="row"><button class="btn g" id="cdCancel" type="button">إلغاء</button><button class="btn" id="cdOk" type="button">تأكيد</button></div></div>
+</div>
 <div id="toast" class="ui"></div>
 <div id="mcpsheet" class="ui">
 <button class="sheeth" id="mcpdrag" aria-label="سحب"></button>
@@ -378,6 +383,30 @@ $('#phone').onclick=()=>{B.classList.toggle('phone');syncMob();center(zoom)};
 const MCP={state:null,token:null,openPath:null};
 const lampEl=$('#mcplamp'),toastEl=$('#toast');
 function setLamp(s){lampEl.className=s||''}
+// One confirm dialog for every destructive action here: bottom sheet on a phone,
+// centred card above it; Esc cancels, focus starts on Cancel, Tab stays inside.
+let cdRun=null,cdPrev=null;
+function askConfirm(o){
+  cdRun=o.run||null;cdPrev=document.activeElement;
+  $('#cdTitle').textContent=o.title;$('#cdBody').textContent=o.body||'';
+  $('#cdOk').textContent=o.ok||T('cf.ok','تأكيد');
+  $('#cdOk').classList.toggle('danger-solid',!!o.danger);
+  $('#cdlg').classList.add('open');
+  $('#cdCancel').focus();
+}
+function closeConfirm(){cdRun=null;$('#cdlg').classList.remove('open');if(cdPrev&&cdPrev.focus)cdPrev.focus()}
+$('#cdCancel').onclick=closeConfirm;$('#cdScrim').onclick=closeConfirm;
+$('#cdOk').onclick=async()=>{const r=cdRun;closeConfirm();if(r)await r()};
+document.addEventListener('keydown',e=>{
+  if(!$('#cdlg').classList.contains('open'))return;
+  if(e.key==='Escape'){e.preventDefault();closeConfirm();return}
+  if(e.key==='Tab'){
+    const items=[...$('#cdlg').querySelectorAll('button')].filter(b=>b.offsetParent!==null);
+    if(!items.length)return;const f=items[0],l=items[items.length-1];
+    if(e.shiftKey&&document.activeElement===f){e.preventDefault();l.focus()}
+    else if(!e.shiftKey&&document.activeElement===l){e.preventDefault();f.focus()}
+  }
+});
 function showToast(t){toastEl.textContent=t;toastEl.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('show'),2600)}
 let toastT=0;
 // Any 401 from the server means the session is gone: one toast, then the login page.
@@ -438,16 +467,16 @@ $('#inspX').onclick=()=>openInsp(false);
 $('#mcpGen').onclick=async()=>{const r=await mcpPost('/api/mcp/token');
   if(r.body&&r.body.ok){MCP.token=r.body.token;await loadMcp();mcpDone('التوكن اتولّد وظهر هنا مرة واحدة. انسخ الإعداد دلوقتي — بعد كده مش هيظهر تاني.',false);showToast('تم توليد التوكن')}
   else mcpDone('مقدرتش أولّد توكن',true)};
-$('#mcpRevoke').onclick=async()=>{const r=await mcpPost('/api/mcp/token/revoke');
-  if(r.body&&r.body.ok){MCP.token=null;await loadMcp();mcpDone('التوكن اتلغى — أي عميل بيستخدمه اتقطع فورًا',false)}else mcpDone('مقدرتش ألغي التوكن',true)};
+$('#mcpRevoke').onclick=()=>askConfirm({title:T('cf.token.t','إلغاء التوكن؟'),body:T('cf.token.b','أي عميل بيستخدم التوكن ده هيتقطع فورًا.'),ok:T('cf.token.ok','ألغِ التوكن'),danger:true,run:async()=>{const r=await mcpPost('/api/mcp/token/revoke');
+  if(r.body&&r.body.ok){MCP.token=null;await loadMcp();mcpDone('التوكن اتلغى — أي عميل بيستخدمه اتقطع فورًا',false)}else mcpDone('مقدرتش ألغي التوكن',true)}});
 $('#mcpOpenOn').onclick=async()=>{const r=await mcpPost('/api/mcp/open/enable',{});
   if(r.body&&r.body.ok){MCP.openPath=r.body.path;await loadMcp();mcpDone('الوضع المفتوح اتفتح. الرابط ظاهر تحت مرة واحدة — أي حد يعرفه يقدر ينده الأدوات.',true);showToast('الوضع المفتوح اتفتح')}
   else mcpDone('مقدرتش أفتح الوضع المفتوح',true)};
 $('#mcpOpenOff').onclick=async()=>{const r=await mcpPost('/api/mcp/open/disable');
   if(r.body&&r.body.ok){MCP.openPath=null;await loadMcp();mcpDone('الوضع المفتوح اتقفل فورًا',false)}else mcpDone('مقدرتش أقفل الوضع المفتوح',true)};
-$('#mcpRotate').onclick=async()=>{const r=await mcpPost('/api/mcp/open/rotate');
+$('#mcpRotate').onclick=()=>askConfirm({title:T('cf.rotate.t','تغيير مسار الوضع المفتوح؟'),body:T('cf.rotate.b','المسار القديم هيبطل شغال فورًا.'),ok:T('cf.rotate.ok','غيّر المسار'),danger:true,run:async()=>{const r=await mcpPost('/api/mcp/open/rotate');
   if(r.body&&r.body.ok){MCP.openPath=r.body.path;await loadMcp();mcpDone('المسار اتغيّر. القديم بطل شغال.',false);showToast('تم تغيير المسار')}
-  else mcpDone('غيّر المسار بيحتاج الوضع المفتوح يبقى مفتوح',true)};
+  else mcpDone('غيّر المسار بيحتاج الوضع المفتوح يبقى مفتوح',true)}});
 $('#mcpcopy').onclick=async()=>{const c=$('#mcpcfg'),t=c.value;let ok=false;
 try{await navigator.clipboard.writeText(t);ok=true}catch(_){ok=false}
 fitCfg();
@@ -478,8 +507,8 @@ $('#viewerNew').onclick=async()=>{
   if(r.body&&r.body.ok){VIEW.url=r.body.url;await loadViewer();mcpDone('الرابط اتولّد وظهر هنا مرة واحدة. اللي معاه الرابط يقدر يشوف المشروع والفيديو بس، ومش يقدر يعدّل حاجة.',false);showToast('تم توليد رابط المشاهدة')}
   else mcpDone('مقدرتش أولّد رابط مشاهدة',true);
 };
-$('#viewerRevoke').onclick=async()=>{const r=await mcpPost('/api/viewer/revoke');
-  if(r.body&&r.body.ok){VIEW.url=null;await loadViewer();mcpDone('رابط المشاهدة اتلغى — أي حد فاتحه دلوقتي هيخرج',false)}else mcpDone('مقدرتش ألغي الرابط',true)};
+$('#viewerRevoke').onclick=()=>askConfirm({title:T('cf.viewer.t','إلغاء رابط المشاهدة؟'),body:T('cf.viewer.b','أي حد فاتح الرابط دلوقتي هيخرج.'),ok:T('cf.viewer.ok','ألغِ الرابط'),danger:true,run:async()=>{const r=await mcpPost('/api/viewer/revoke');
+  if(r.body&&r.body.ok){VIEW.url=null;await loadViewer();mcpDone('رابط المشاهدة اتلغى — أي حد فاتحه دلوقتي هيخرج',false)}else mcpDone('مقدرتش ألغي الرابط',true)}});
 loadViewer();
 loadMcp();
 $('#go').onclick=()=>run();

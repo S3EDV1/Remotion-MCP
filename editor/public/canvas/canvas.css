@@ -152,6 +152,20 @@ html[dir="rtl"] .node>*{direction:rtl}
 #edge.go{animation:edge var(--med) var(--ease-out-3)}
 @keyframes edge{from{opacity:1}to{opacity:0}}
 
+/* ---------- confirm dialog ---------- */
+#cdlg{position:fixed;inset:0;z-index:80;display:none}
+#cdlg.open{display:block}
+#cdlg .scrim{position:absolute;inset:0;background:var(--scrim)}
+#cdlg .cdbox{position:absolute;inset-inline:0;inset-block-end:0;display:grid;gap:8px;padding:14px;background:var(--char);border:1px solid var(--line);border-start-start-radius:20px;border-start-end-radius:20px;box-shadow:var(--shadow-card)}
+#cdlg .cdbox b{font-size:16px;font-weight:700}
+#cdlg .cdbox p{font-size:13px;line-height:1.7;color:var(--bone-2)}
+#cdlg .row{display:flex;gap:8px}
+#cdlg .row .btn{flex:1;min-block-size:var(--tap)}
+#cdlg .btn.danger-solid{background:var(--accent);color:var(--accent-ink)}
+#cdlg .btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+@media (min-width:600px){
+  #cdlg .cdbox{inset:auto;inset-inline:0;inset-block-start:50%;margin-inline:auto;inline-size:min(92%,420px);transform:translateY(-50%);border-radius:var(--r-card)}
+}
 /* ---------- toast ---------- */
 #toast{position:absolute;inset-inline-start:50%;inset-block-end:84px;transform:translateX(-50%) translateY(12px);z-index:12;max-inline-size:80%;padding:10px 16px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:13px;opacity:0;pointer-events:none;transition:opacity var(--fast) var(--ease-out-3),transform var(--fast) var(--ease-out-3)}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
