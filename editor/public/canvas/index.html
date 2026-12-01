@@ -134,6 +134,7 @@ body.run #mon .scan{opacity:1;animation:scan 1400ms linear infinite}
 #pill{position:absolute;left:50%;bottom:84px;transform:translateX(-50%);z-index:6;display:none;min-height:44px;align-items:center;gap:8px;padding:0 14px;border-radius:22px;background:rgba(18,19,17,.94);box-shadow:inset 0 0 0 1px rgba(110,115,112,.35);font:600 12px var(--mono);color:var(--bone);touch-action:none;direction:ltr}
 #pill i{font-style:normal;color:var(--lit)}
 body.mob #pill{display:flex}
+body.sheetopen #pill{display:none}
 body.mob #hud{display:none}
 body.mob:not(.phone) #laneseg,body.mob:not(.phone) #phone,body.mob:not(.phone) #stseg{display:none}
 body.phone #top{overflow-x:auto;scrollbar-width:none}
@@ -148,7 +149,7 @@ body.mob #toast{bottom:140px}
 #mcpbtn:hover{color:var(--bone)}
 #toast{position:absolute;left:50%;bottom:84px;transform:translateX(-50%) translate3d(0,8px,0);z-index:8;background:rgba(18,19,17,.96);box-shadow:inset 0 0 0 1px rgba(110,115,112,.35),0 8px 20px #0008;border-radius:20px;padding:10px 16px;font-size:13px;font-weight:600;opacity:0;pointer-events:none;transition:opacity 300ms var(--out),transform 300ms var(--out);white-space:nowrap}
 #toast.show{opacity:1;transform:translateX(-50%)}
-#mcpsheet{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.96);width:440px;max-width:calc(100% - 24px);z-index:9;border-radius:14px;background:rgba(18,19,17,.98);box-shadow:inset 0 0 0 1px rgba(110,115,112,.35),0 20px 60px #000c;padding:14px;display:none;gap:10px}
+#mcpsheet{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.96);width:440px;max-width:calc(100% - 24px);z-index:14;border-radius:14px;background:rgba(18,19,17,.98);box-shadow:inset 0 0 0 1px rgba(110,115,112,.35),0 20px 60px #000c;padding:14px;display:none;gap:10px}
 #mcpsheet.open{display:grid;transform:translate(-50%,-50%)}
 #mcpsheet .ih{display:flex;align-items:center;gap:8px}
 #mcpsheet .ih b{font-size:16px;font-weight:900;flex:1}
@@ -195,7 +196,10 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 #iprev .txt{font-size:12px;color:var(--bone);line-height:1.5;width:100%}
 
 /* MCP sheet: real state, not a mockup. Shared tokens only. */
-#mcpsheet{max-height:calc(100% - 32px);overflow-y:auto;overscroll-behavior:contain}
+#mcpsheet{max-height:calc(100% - 32px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(110,115,112,.45) transparent}
+#mcpsheet::-webkit-scrollbar{width:6px}
+#mcpsheet::-webkit-scrollbar-thumb{background:rgba(110,115,112,.45);border-radius:3px}
+#mcpsheet::-webkit-scrollbar-track{background:transparent}
 #mcpsheet .kv{font:600 11px var(--mono);color:var(--bone);line-height:1.7;word-break:break-word}
 #mcpsheet .kv.ok{color:var(--lamp)}
 #mcpsheet .kv.off{color:var(--steel)}
@@ -636,7 +640,7 @@ const lampEl=$('#mcplamp'),toastEl=$('#toast');
 function setLamp(s){lampEl.className=s||''}
 function showToast(t){toastEl.textContent=t;toastEl.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('show'),2600)}
 let toastT=0;
-function openMcp(b){$('#mcpsheet').classList.toggle('open',b);if(b){loadMcp()}}
+function openMcp(b){$('#mcpsheet').classList.toggle('open',b);document.body.classList.toggle('sheetopen',b);if(b){loadMcp()}}
 function fitCfg(){const c=$('#mcpcfg');if(!c)return;c.style.height='auto';c.style.height=Math.min(220,c.scrollHeight)+'px'}
 function mcpDone(msg,warn){const d=$('#mcpdone');if(!d)return;d.textContent=msg;d.classList.toggle('warn',!!warn);d.style.display=''}
 const mcpEndpoint=()=>location.origin+'/mcp';
