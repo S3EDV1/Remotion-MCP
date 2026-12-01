@@ -37,3 +37,22 @@ as an artifact. Actions is for tests and demos, not a production render service.
 
 Arabic rule: never split text into letters or add letter-spacing. Animate whole lines
 or words only. The Cairo font is loaded before the first frame.
+
+## Self-host the cloud version (MIT, your own accounts)
+
+Anyone can run their own copy. Nothing here points at the author's instance; every
+name, id and secret is yours. Free Cloudflare plan is enough to start.
+
+1. Fork or clone this repo. `npm ci`.
+2. `cd cloud && npx wrangler d1 create remotion-mcp` and paste the id into `wrangler.toml`.
+3. `npx wrangler r2 bucket create remotion-mcp`.
+4. `npx wrangler d1 execute remotion-mcp --remote --file schema.sql`.
+5. Set secrets: `npx wrangler secret put ADMIN_BOOTSTRAP_PASSWORD`, `CALLBACK_SECRET`, `GITHUB_TOKEN`
+   (fine-grained, Actions write on your render repo only). Set `ADMIN_EMAIL`, `RENDER_REPO` in `wrangler.toml`.
+6. `npx wrangler deploy`. Sign in with your admin email and bootstrap password.
+
+Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
+Tests (no Cloudflare account needed): `npm run test:cloud`.
+
+One admin account per deployment. No signup, no shared data between deployments.
+Without a render-repo token the API says `not-dispatched` honestly and keeps the run queued.

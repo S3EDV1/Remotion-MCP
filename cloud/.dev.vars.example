@@ -1,0 +1,4 @@
+ADMIN_EMAIL=you@example.com
+ADMIN_BOOTSTRAP_PASSWORD=change-me-before-first-login
+CALLBACK_SECRET=long-random-string
+GITHUB_TOKEN=

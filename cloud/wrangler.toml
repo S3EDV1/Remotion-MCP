@@ -1,0 +1,26 @@
+# Self-hosting: every value below is a placeholder. Create your own D1 database
+# and R2 bucket, paste their names/ids here, set secrets with `wrangler secret put`.
+name = "remotion-mcp-api"
+main = "src/index.mjs"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "remotion-mcp"
+database_id = "REPLACE_WITH_YOUR_D1_ID"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "remotion-mcp"
+
+[vars]
+# Plain config (not secret). Your own render repo, not ours.
+RENDER_REPO = "YOUR_GITHUB_USER/YOUR_RENDER_REPO"
+RENDER_WORKFLOW = "render.yml"
+RENDER_REF = "main"
+ADMIN_EMAIL = "you@example.com"
+
+# Secrets (never commit): set with `npx wrangler secret put NAME`
+#   ADMIN_BOOTSTRAP_PASSWORD  first-login password for the admin account
+#   CALLBACK_SECRET           shared HMAC secret with the render workflow
+#   GITHUB_TOKEN              fine-grained token, Actions:write on the render repo only

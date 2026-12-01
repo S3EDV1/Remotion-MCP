@@ -8,7 +8,8 @@
     "worker": "node scripts/worker.mjs",
     "task": "node scripts/task.mjs",
     "test": "node --test tests/foundation.test.mjs",
-    "editor": "node editor/server.mjs"
+    "editor": "node editor/server.mjs",
+    "test:cloud": "node --test cloud/test/cloud.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -22,5 +23,6 @@
   "devDependencies": {
     "@types/react": "18.3.3",
     "typescript": "5.5.4"
-  }
+  },
+  "license": "MIT"
 }
