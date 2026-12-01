@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS runs (
   ratio TEXT,
   progress INTEGER NOT NULL DEFAULT 0,
   video_key TEXT,
+  video_sha256 TEXT,            -- sha256 the runner signed at upload
   bytes INTEGER,
   render_seconds INTEGER,
   error_code TEXT,

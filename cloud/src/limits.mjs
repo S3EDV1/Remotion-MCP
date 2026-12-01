@@ -10,8 +10,9 @@ export function limits(env) {
   return {
     maxDurationSec: num(env.MAX_DURATION_SEC, 180),      // total timeline seconds
     maxScenes: num(env.MAX_SCENES, 40),
-    maxOutputBytes: num(env.MAX_OUTPUT_BYTES, 100 * 1024 * 1024),
+    maxOutputBytes: num(env.MAX_OUTPUT_BYTES, 50 * 1024 * 1024),
     maxSnapshotBytes: num(env.MAX_SNAPSHOT_BYTES, 2 * 1024 * 1024),
+    maxAssetBytes: num(env.MAX_ASSET_BYTES, 25 * 1024 * 1024),
     maxDailyRenders: num(env.MAX_DAILY_RENDERS, 20),     // rolling 24 hours
     retentionDays: num(env.RETENTION_DAYS, 30),
     callbackWindowSec: num(env.CALLBACK_WINDOW_SEC, 600),

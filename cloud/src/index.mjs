@@ -20,6 +20,10 @@ const bad = (message, status = 400, extra = {}) => json({ok: false, error: messa
 const now = () => new Date().toISOString();
 const changed = (res) => Number(res?.meta?.changes ?? res?.changes ?? 0);
 const RUN_ID = /^run-[A-Za-z0-9-]{8,64}$/;
+const RATIOS = ['9x16', '16x9', '1x1', '4x5'];
+// How this deployment starts renders. One mode per deployment: 'actions' dispatches
+// the workflow, 'runner' leaves runs queued for a runner that claims them.
+const renderMode = (env) => (String(env.RENDER_MODE || 'actions').toLowerCase() === 'runner' ? 'runner' : 'actions');
 
 async function sha256Hex(buf) {
   const digest = await crypto.subtle.digest('SHA-256', buf);
@@ -98,16 +102,29 @@ async function getAsset(env, id) {
   return new Response(obj.body, {headers: {'content-type': row.mime || 'application/octet-stream', 'cache-control': 'private, max-age=3600'}});
 }
 
-async function dispatchRender(env, {runId, snapshotKey, ratio, callbackUrl}) {
+async function dispatchRender(env, {runId, ratio}) {
   if (!env.GITHUB_TOKEN || !env.RENDER_REPO || !env.RENDER_WORKFLOW) {
     return 'not-dispatched: render repo token or coordinates are not configured';
   }
-  const res = await fetch(`https://api.github.com/repos/${env.RENDER_REPO}/actions/workflows/${env.RENDER_WORKFLOW}/dispatches`, {
-    method: 'POST',
-    headers: {authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'remotion-mcp-worker'},
-    body: JSON.stringify({ref: env.RENDER_REF || 'main', inputs: {run_id: runId, snapshot_key: snapshotKey, ratio, callback_url: callbackUrl}}),
-  });
-  return res.ok ? 'dispatched' : `dispatch-failed: ${res.status}`;
+  // Only the inputs render.yml declares. An undeclared input makes GitHub reject
+  // the whole dispatch with 422, so this body is kept to the workflow's contract
+  // and a test asserts the two lists match.
+  const body = {ref: env.RENDER_REF || 'main', inputs: {run_id: runId, ratio}};
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 10_000);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${env.RENDER_REPO}/actions/workflows/${env.RENDER_WORKFLOW}/dispatches`, {
+      method: 'POST',
+      headers: {authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'remotion-mcp-worker'},
+      body: JSON.stringify(body),
+      signal: abort.signal,
+    });
+    return res.ok ? 'dispatched' : `dispatch-failed: ${res.status}`;
+  } catch (e) {
+    return `dispatch-failed: ${e?.name === 'AbortError' ? 'timeout' : String(e?.message || e).slice(0, 120)}`;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function requestRender(request, env, projectId, baseUrl) {
@@ -119,8 +136,11 @@ async function requestRender(request, env, projectId, baseUrl) {
     return bad('set APP_PASSWORD before rendering, or set ALLOW_OPEN=true if you really want an open deployment', 403, {code: 'GATE_REQUIRED'});
   }
   if (lim.killed) return bad('renders are switched off on this deployment (RENDER_KILL_SWITCH)', 503, {code: 'KILL_SWITCH'});
+  const mode = renderMode(env);
 
   const body = await request.json().catch(() => ({}));
+  const ratio = String(body.ratio || '9x16');
+  if (!RATIOS.includes(ratio)) return bad(`ratio must be one of ${RATIOS.join(', ')}`, 422, {code: 'BAD_RATIO'});
   const row = await env.DB.prepare('SELECT id, name, timeline FROM projects WHERE id = ?').bind(projectId).first();
   if (!row) return bad('project not found', 404);
   const timeline = JSON.parse(row.timeline);
@@ -136,13 +156,18 @@ async function requestRender(request, env, projectId, baseUrl) {
   const day = await env.DB.prepare('SELECT COUNT(*) AS n FROM runs WHERE created_at >= ?').bind(since).first();
   if ((day?.n || 0) >= lim.maxDailyRenders) return bad(`daily render cap reached (${lim.maxDailyRenders} in 24h)`, 429, {code: 'DAILY_CAP'});
 
+  // cheap check first: no point writing a snapshot when the slot is taken
+  const activeCheck = ACTIVE_STATUSES.map(() => '?').join(',');
+  const busyRun = await env.DB.prepare(`SELECT id FROM runs WHERE status IN (${activeCheck}) LIMIT 1`).bind(...ACTIVE_STATUSES).first();
+  if (busyRun) return bad('another render is already active on this deployment', 409, {code: 'RENDER_ACTIVE', activeRun: busyRun.id});
+
   // immutable snapshot: the render never reads the live project row
   const snapshot = {
     version: 1,
     runId: null,
     projectId,
     projectName: row.name,
-    ratio: body.ratio || '9x16',
+    ratio,
     timeline,
     assets: await referencedAssets(env, timeline),
     createdAt: now(),
@@ -177,8 +202,11 @@ async function requestRender(request, env, projectId, baseUrl) {
   await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(newId('evt'), runId, 'run.created', JSON.stringify({snapshotKey, sha256: hash, scenes: cost.scenes, seconds: cost.seconds}), ts).run();
 
-  const dispatch = await dispatchRender(env, {runId, snapshotKey, ratio: snapshot.ratio, callbackUrl: baseUrl});
-  if (dispatch === 'dispatched') {
+  const dispatch = mode === 'runner' ? 'runner-mode: waiting for a runner to claim it' : await dispatchRender(env, {runId, ratio: snapshot.ratio});
+  if (mode === 'runner') {
+    await env.DB.prepare(`UPDATE runs SET dispatch=?, updated_at=? WHERE id=? AND status='queued'`)
+      .bind(dispatch, now(), runId).run();
+  } else if (dispatch === 'dispatched') {
     // queued -> dispatched is conditional: nothing else may move this run
     await env.DB.prepare(`UPDATE runs SET status='dispatched', dispatch=?, updated_at=? WHERE id=? AND status='queued'`)
       .bind(dispatch, now(), runId).run();
@@ -227,7 +255,7 @@ async function renderCallback(request, env) {
   if (ts == null) return bad('ts is required in the signed body');
   if (Math.abs(Date.now() - ts) > lim.callbackWindowSec * 1000) return bad('callback timestamp is outside the accepted window', 400, {code: 'STALE_CALLBACK'});
 
-  const run = await env.DB.prepare('SELECT id, status, video_key FROM runs WHERE id = ?').bind(runId).first();
+  const run = await env.DB.prepare('SELECT id, status, video_key, video_sha256 FROM runs WHERE id = ?').bind(runId).first();
   if (!run) return bad('run not found', 404);
 
   const status = body.status === 'done' ? 'done' : body.status === 'failed' ? 'failed' : body.status === 'running' ? 'running' : null;
@@ -269,6 +297,9 @@ async function renderCallback(request, env) {
   const snapBytes = await new Response(snapObj.body).arrayBuffer();
   if ((await sha256Hex(snapBytes)) !== snapRow.sha256) return bad('the stored snapshot does not match the recorded hash', 409, {code: 'SNAPSHOT_HASH_MISMATCH'});
 
+  if (String(body.sha256 || '').toLowerCase() !== String(run.video_sha256 || '').toLowerCase()) {
+    return bad('the reported sha256 does not match the upload this run accepted', 409, {code: 'SHA_MISMATCH'});
+  }
   const upd = await env.DB.prepare(`UPDATE runs SET status='done', progress=100, render_seconds=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NOT NULL`)
     .bind(Number(body.renderSeconds) || null, now(), runId).run();
   if (!changed(upd)) return bad(`a ${run.status} run cannot finish`, 409, {code: 'BAD_STATE'});
@@ -323,8 +354,8 @@ async function runnerUpload(request, env, url) {
   if (run.video_key) return bad('a video was already uploaded for this run', 409, {code: 'ALREADY_UPLOADED'});
 
   const key = `videos/${runId}.mp4`;
-  const claim = await env.DB.prepare(`UPDATE runs SET video_key=?, bytes=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NULL`)
-    .bind(key, declared || null, now(), runId).run();
+  const claim = await env.DB.prepare(`UPDATE runs SET video_key=?, bytes=?, video_sha256=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NULL`)
+    .bind(key, declared || null, sha, now(), runId).run();
   if (!changed(claim)) return bad('a video was already uploaded for this run', 409, {code: 'ALREADY_UPLOADED'});
 
   const release = async () => {
@@ -416,7 +447,7 @@ export default {
     // The signed runner callback has its own HMAC check and never uses the gate.
     if (path === '/api/render-callback' && method === 'POST') return renderCallback(request, env);
 
-    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), caps: publicLimits(env)});
+    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), mode: renderMode(env), caps: publicLimits(env)});
     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
     if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);
@@ -425,7 +456,7 @@ export default {
     if (path.startsWith('/api/') && !(await gateOk(request, env))) return bad('password required', 401);
 
     if (path === '/api/setup') {
-      const report = setupReport(env);
+      const report = setupReport(env, {mode: renderMode(env)});
       const lim = limits(env);
       return json({ok: true, ...report, renderReady: report.ready && (Boolean(env.APP_PASSWORD) || lim.allowOpen)});
     }

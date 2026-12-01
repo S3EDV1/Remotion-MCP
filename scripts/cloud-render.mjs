@@ -74,7 +74,7 @@ async function renderRun(runId, ratioFromRun) {
   if (up.status === 413) return fail('UPLOAD_TOO_BIG', 'the Worker refused the MP4: it is over the deployment size cap');
   if (!up.ok) return fail('UPLOAD_FAILED', `upload returned ${up.status}`);
   const {r2Key} = await up.json();
-  return report(runId, {status: 'done', r2Key, bytes: bytes.length, renderSeconds: final.renderSeconds});
+  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds});
 }
 
 const loopArg = process.argv.indexOf('--loop');

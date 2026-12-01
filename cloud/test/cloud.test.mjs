@@ -118,12 +118,12 @@ test('callback: bad signature rejected, done without MP4 in R2 rejected, real do
 
   const {id} = await seedRun(env);
   assert.equal((await signedPost(env, {runId: id, status: 'running', progress: 40})).status, 200);
-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: 'videos/missing.mp4', bytes: 4})).status, 409);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: 'videos/missing.mp4', bytes: 4, sha256: '0'.repeat(64)})).status, 409);
   const mp4 = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
   const sha = await sha256(mp4);
   const put = (sig, h = sha) => call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': h, 'x-signature': sig}});
   assert.equal((await put(await sign('cb-secret', `upload:${id}:${sha}`))).status, 200);
-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: mp4.length, renderSeconds: 9})).status, 200);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: mp4.length, sha256: sha, renderSeconds: 9})).status, 200);
   const v = await call(env, `/api/runs/${id}/video`, {cookie});
   assert.equal(v.status, 200);
   assert.equal(v.headers.get('content-type'), 'video/mp4');
@@ -145,8 +145,8 @@ test('callback replay: ts is required, an old ts is refused, and a finished run 
   const mp4 = new Uint8Array([1, 2, 3, 4]);
   const sha = await sha256(mp4);
   await call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': sha, 'x-signature': await sign('cb-secret', `upload:${id}:${sha}`)}});
-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4})).status, 200);
-  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4})).status, 409);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha})).status, 200);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4, sha256: sha})).status, 409);
 });
 
 test('a run that is still queued cannot report progress', async () => {
