@@ -698,3 +698,20 @@ test('a closed gate refuses pages too; a deployment with no bundled editor says 
   const openEnv = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'c', ALLOW_OPEN: 'true', ASSETS: fakeAssets()};
   assert.equal((await call(openEnv, '/')).status, 200, 'open mode serves the editor');
 });
+
+// ---- the viewer page is UI only: no project data, no API call that skips auth
+test('editor/public/viewer holds only UI code: no embedded project data, no unauthenticated API', async () => {
+  const {readFileSync, readdirSync} = await import('node:fs');
+  const dir = new URL('../../editor/public/viewer/', import.meta.url);
+  const files = readdirSync(dir).filter((f) => !f.startsWith('.'));
+  assert.deepEqual(files.sort(), ['index.html'], `only the page itself (${files})`);
+  const html = readFileSync(new URL('index.html', dir), 'utf8');
+  const calls = [...html.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].trim());
+  assert.deepEqual(calls, ["'/api/viewer/state', {cache: 'no-store'}"], 'one API call, and it is the viewer endpoint');
+  // the page reads the project from the response; it must not carry one itself
+  assert.ok(!/scenes\s*:\s*\[\s*\{/.test(html), 'no literal scene array is embedded');
+  assert.ok(!/<script[^>]*application\/json/.test(html), 'no JSON data block');
+  assert.ok(!/data:[a-z]+\/[a-z]+;base64,[A-Za-z0-9+/]{200,}/.test(html), 'no embedded media');
+  assert.ok(!/localStorage|sessionStorage|document\.cookie/.test(html), 'the page stores nothing');
+  assert.ok(!/https?:\/\//.test(html.replace(/https?:\/\/www\.w3\.org[^"']*/g, '')), 'no third-party requests');
+});
