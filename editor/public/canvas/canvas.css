@@ -205,13 +205,15 @@ html[dir="rtl"] .node>*{direction:rtl}
 
 /* ---------- mobile ---------- */
 body.mob #top{gap:4px;padding:0 6px}
-body.mob .brand small,body.mob #laneseg,body.mob #mseg,body.mob .proj{display:none}
+body.mob .brand,body.mob #laneseg,body.mob #mseg,body.mob .proj,body.mob #mcplamp,body.mob #savebtn{display:none}
 body.mob #phone{display:none}
 body.mob .seg button{padding:0 4px;font-size:12px;block-size:var(--tap);min-inline-size:0}
 body.mob .seg{padding:0;gap:0;border-radius:var(--r-pill)}
 body.mob #mcplamp{padding:0;inline-size:var(--tap);block-size:var(--tap);justify-content:center}
 body.mob .brand{font-size:0;gap:0}
-body.mob #savebtn,body.mob #go{padding:0 8px;min-inline-size:0;font-size:13px;block-size:var(--tap)}
+body.mob #go{padding:0 6px;min-inline-size:var(--tap);font-size:13px;block-size:var(--tap);flex:none}
+body.mob #morebtn,body.mob #backbtn{flex:none;min-inline-size:var(--tap)}
+body.mob .seg button{min-inline-size:var(--tap)}
 body.mob .proj{font-size:12px}
 body.mob #mon{inline-size:170px}
 body.mob #insp{inset-inline:0;inset-block-end:0;inset-block-start:auto;inline-size:auto;max-block-size:88vh;border-start-start-radius:20px;border-start-end-radius:20px;border-end-start-radius:0;border-end-end-radius:0;transform:translate3d(0,100%,0);z-index:10}
@@ -233,3 +235,11 @@ body.mob #backbtn{inline-size:var(--tap)}
 #cmenu .mi{min-block-size:var(--tap);display:flex;align-items:center;gap:8px;padding:0 12px;border:0;border-radius:10px;background:transparent;color:var(--bone);font-size:14px;text-align:start;cursor:pointer}
 #cmenu .mi:hover{background:var(--panel-2)}
 #cmenu .mi[hidden]{display:none}
+
+#savemenu{display:none}
+body.mob #savemenu{display:flex}
+/* the connection lamp is not in the phone bar: its state shows as a dot on the "..." button */
+#morebtn{position:relative}
+body.mob #morebtn::after{content:"";position:absolute;inset-block-start:6px;inset-inline-end:6px;inline-size:8px;block-size:8px;border-radius:50%;background:var(--steel)}
+body.mob #top:has(#mcplamp.on) #morebtn::after{background:var(--ok)}
+body.mob #top:has(#mcplamp.err) #morebtn::after{background:var(--bad)}

@@ -59,7 +59,7 @@ test('canvas: back arrow, "..." menu and sheet close buttons', {timeout: 180000}
       assert.ok(r.menuHiddenAtStart, `${w}: the menu starts closed`);
       assert.ok(r.open && r.expanded === 'true', `${w}: "..." opens the menu`);
       const ids = r.items.map((i) => i.id);
-      assert.ok(ids.includes('mcpbtn') && ids.includes('langbtn'), `${w}: menu has MCP copy and language (${ids})`);
+      assert.ok(ids.includes('mcpbtn') && ids.includes('langbtn') && ids.includes('savemenu'), `${w}: menu has MCP copy and language (${ids})`);
       assert.ok(r.hiddenIds.includes('phone'), `${w}: phone preview is not offered on a phone`);
       for (const i of r.items) {
         assert.ok(i.h >= 44, `${w}: ${i.id} is ${i.h}px high`);

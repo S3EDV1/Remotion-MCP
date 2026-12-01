@@ -22,6 +22,7 @@
 <div id="cmenu" class="ui" role="menu" hidden>
 <button id="mcpbtn" class="mi" role="menuitem" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
 <button id="phone" class="mi" role="menuitem" title="معاينة الهاتف">هاتف</button>
+<button id="savemenu" class="mi" role="menuitem">حفظ</button>
 <button id="langbtn" class="mi" role="menuitem">English</button>
 <button id="outbtn" class="mi" role="menuitem" hidden>تسجيل الخروج</button>
 </div>
@@ -88,7 +89,7 @@ document.documentElement.lang=LANG;document.documentElement.dir=LANG==='en'?'ltr
 // every chrome string comes from i18n.js; no hardcoded Arabic in the shell
 function applyI18n(){
   const set=(sel,key)=>{const e=document.querySelector(sel);if(e)e.textContent=T(key,e.textContent)};
-  set('#savebtn','canvas.save');set('#outbtn','menu.logout');set('#langbtn','canvas.langTo');document.querySelector('#backbtn').setAttribute('aria-label',T('canvas.back'));document.querySelector('#morebtn').setAttribute('aria-label',T('menu.more'));set('#go','canvas.generate');set('#phone','canvas.phone');
+  set('#savebtn','canvas.save');set('#outbtn','menu.logout');set('#savemenu','canvas.save');set('#langbtn','canvas.langTo');document.querySelector('#backbtn').setAttribute('aria-label',T('canvas.back'));document.querySelector('#morebtn').setAttribute('aria-label',T('menu.more'));set('#go','canvas.generate');set('#phone','canvas.phone');
   set('#mcpbtn span','canvas.copy');set('#livechip','canvas.live');
   [['fit','fit'],['edit','edit'],['render','render'],['agent','agent']].forEach(([v,k])=>set('#stseg button[data-s="'+v+'"]','canvas.state.'+k));
   [['h','h'],['v','v']].forEach(([v,k])=>set('#laneseg button[data-l="'+v+'"]','canvas.lane.'+k));
@@ -431,6 +432,7 @@ b.onclick=e=>{e.stopPropagation();const o=m.hidden;m.hidden=!o;b.setAttribute('a
 document.addEventListener('click',e=>{if(!m.hidden&&!e.target.closest('#cmenu'))shut()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!m.hidden){shut();b.focus()}});
 m.addEventListener('click',shut);
+$('#savemenu').onclick=()=>$('#savebtn').click();
 $('#langbtn').onclick=()=>{try{localStorage.setItem('montaj.lang',LANG==='en'?'ar':'en')}catch(_){}location.reload()};
 $('#outbtn').onclick=async()=>{try{await fetch('/api/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})}catch(_){}location.href='/login.html'};
 fetch('/api/session').then(r=>r.json()).then(j=>{if(j&&j.ok&&j.auth!=='open')$('#outbtn').hidden=false}).catch(()=>{});
