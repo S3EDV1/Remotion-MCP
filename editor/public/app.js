@@ -27,7 +27,11 @@ function loadCloud() {
 function saveCloud(cfg) {
   try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
 }
-const cloudOn = () => Boolean(S.cloud.url);
+// Served by a Worker: the API is on this very origin, so there is no URL to configure and no
+// password to type (the session cookie does it). Detected from the health answer, which only the
+// Worker shapes this way (`mcp: false` plus a render `mode`).
+const sameOriginWorker = () => Boolean(S.host?.worker);
+const cloudOn = () => Boolean(S.cloud.url) || sameOriginWorker();
 // the host is what a person recognises; the full url belongs in Settings, not in a banner
 const hostOf = (u) => { try { return new URL(u).host; } catch { return String(u || ''); } };
 // What the Worker says about the runner on the owner's machine: 'na' when this deployment does not
@@ -53,7 +57,7 @@ const fmtWhen = (iso) => {
 };
 
 const api = async (path, opts, method = 'POST') => {
-  const base = cloudOn() ? S.cloud.url : '';
+  const base = sameOriginWorker() ? '' : cloudOn() ? S.cloud.url : '';
   const headers = {};
   if (cloudOn() && S.cloud.password) headers['x-app-password'] = S.cloud.password;
   const init = opts
@@ -1111,4 +1115,11 @@ document.addEventListener('keydown', (e) => {
 // re-render text-heavy views without losing focus mid-typing
 document.addEventListener('change', () => render());
 
-(async () => { await refreshState(); await loadSession(); render(); })();
+async function probeHost() {
+  try {
+    const r = await fetch('/api/health', {headers: {accept: 'application/json'}});
+    const j = await r.json();
+    if (j && j.ok && j.mcp === false && typeof j.mode === 'string') S.host = {worker: true, gate: j.gateMode || null};
+  } catch { /* no same-origin API: the local server path */ }
+}
+(async () => { await probeHost(); await refreshState(); await loadSession(); render(); })();

@@ -556,6 +556,23 @@ export default {
 
     // The one and only access check. Closed unless APP_PASSWORD or ALLOW_OPEN=true is set:
     // a Worker that was deployed without either answers nothing, instead of everything.
+    // The editor UI is served from this same origin, so the session cookie is first-party and
+    // SameSite=Strict works with no CORS and no CSRF tokens. Pages are gated; the assets they
+    // load are not (they hold no data). Anything that is not /api is a static file.
+    if (!path.startsWith('/api/')) {
+      if (!env.ASSETS) return bad('this deployment serves the API only: bundle the editor by adding the [assets] directory to wrangler.toml', 404);
+      const isPage = (request.method === 'GET' || request.method === 'HEAD')
+        && (path === '/' || path === '/index.html' || path.endsWith('.html') || !/\.[a-z0-9]+$/i.test(path));
+      if (isPage && gateMode(env) === 'password') {
+        const who = await authenticate(request, env, url);
+        if (!who.ok && path !== '/login.html') {
+          return env.ASSETS.fetch(new Request(new URL('/login.html', url), {method: 'GET', headers: request.headers}));
+        }
+      }
+      if (isPage && gateMode(env) === 'closed') return bad('this deployment has no access gate: set APP_PASSWORD', 503, {code: 'GATE_REQUIRED'});
+      return env.ASSETS.fetch(request);
+    }
+
     if (path.startsWith('/api/')) {
       if (gateMode(env) === 'closed') return bad('this deployment has no access gate: set APP_PASSWORD (recommended), or ALLOW_OPEN=true to run open on purpose', 503, {code: 'GATE_REQUIRED'});
       // sign in: the password is checked here and never stored; the browser gets a session cookie

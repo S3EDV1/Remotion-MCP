@@ -13,6 +13,12 @@ database_id = "REPLACE_WITH_YOUR_D1_ID"
 binding = "BUCKET"
 bucket_name = "remotion-mcp"
 
+# The editor UI is served by this Worker, same origin, so the session cookie is first-party.
+# `wrangler deploy` uploads the files in this directory as static assets.
+[assets]
+directory = "../editor/public"
+binding = "ASSETS"
+
 [vars]
 # Plain config (not secret). Your own render repo, not ours.
 RENDER_REPO = "YOUR_GITHUB_USER/YOUR_RENDER_REPO"

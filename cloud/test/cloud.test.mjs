@@ -654,3 +654,47 @@ test('setup says to run the schema update when the database is missing runner_he
   const h = await (await call(env, '/api/health')).json();
   assert.equal(h.runner.online, false);
 });
+
+// ---- the Worker serves the editor UI from its own origin
+const fakeAssets = () => {
+  const seen = [];
+  return {
+    seen,
+    fetch: async (req) => {
+      const u = new URL(req.url);
+      seen.push(u.pathname);
+      return new Response(`static:${u.pathname}`, {status: 200, headers: {'content-type': 'text/html'}});
+    },
+  };
+};
+
+test('the Worker serves the editor, sends a signed-out visitor to the login page, and leaves assets open', async () => {
+  const env = {...pwEnv(), ASSETS: fakeAssets()};
+  const page = await call(env, '/');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /static:\/login\.html/, 'a signed-out page request gets the login page');
+  assert.ok(env.ASSETS.seen.includes('/login.html'));
+  const login = await call(env, '/login.html');
+  assert.equal(login.status, 200, 'the login page itself is always served');
+  const asset = await call(env, '/app.js');
+  assert.equal(asset.status, 200, 'assets are not gated: they hold no data');
+  const cookie = cookieOf(await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}}));
+  const signedIn = await call(env, '/', {cookie});
+  assert.match(await signedIn.text(), /static:\//, 'signed in: the real page is served');
+  assert.ok(!env.ASSETS.seen.slice(-1)[0].includes('login'), `signed in serves the page itself (${env.ASSETS.seen.slice(-1)[0]})`);
+  assert.equal((await call(env, '/api/projects')).status, 401);
+  assert.equal((await call(env, '/api/projects', {cookie})).status, 200);
+});
+
+test('a closed gate refuses pages too; a deployment with no bundled editor says how to add one', async () => {
+  const closed = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'c', ASSETS: fakeAssets()};
+  const r = await call(closed, '/');
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).code, 'GATE_REQUIRED');
+  const noAssets = pwEnv();
+  const n = await call(noAssets, '/');
+  assert.equal(n.status, 404);
+  assert.match((await n.json()).error, /\[assets\]/);
+  const openEnv = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'c', ALLOW_OPEN: 'true', ASSETS: fakeAssets()};
+  assert.equal((await call(openEnv, '/')).status, 200, 'open mode serves the editor');
+});

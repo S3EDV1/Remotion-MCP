@@ -55,6 +55,13 @@ name, id and secret is yours. Free Cloudflare plan is enough to start.
 Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
 Tests (no Cloudflare account needed): `npm run test:cloud`.
 
+**The editor on the Worker.** `cloud/wrangler.toml` bundles `editor/public` as static assets and the
+Worker serves it, so the editor and the API share one origin: the session cookie is first-party
+(`SameSite=Strict`), no CORS, no CSRF token. Pages are gated; the login page and the static files
+are not (they hold no data). In that deployment there is no cloud URL to type: the editor asks
+`/api/health`, sees the Worker's answer, and uses its own origin. If you deploy the API alone,
+opening the Worker URL says the editor is not bundled and how to add it.
+
 **Access:** there are no accounts or login. One shared password: set `APP_PASSWORD` and
 every API call must send it in the `x-app-password` header. Leave it unset and the API refuses
 everything unless you set `ALLOW_OPEN=true` to run open on purpose.
