@@ -61,16 +61,16 @@ body {
 /* ---------- film strip ---------- */
 .strip-wrap { background: #101211; border-bottom: 2px solid var(--ink); padding: 10px 0 12px; }
 .strip {
-  display: flex; gap: 10px; overflow-x: auto; padding: 10px 16px;
-  background:
-    repeating-linear-gradient(90deg, transparent 0 10px, #2e322e 10px 18px) top / 100% 8px no-repeat,
-    repeating-linear-gradient(90deg, transparent 0 10px, #2e322e 10px 18px) bottom / 100% 8px no-repeat,
-    #0a0c0b;
+  display: flex; gap: 10px; overflow-x: auto; padding: 6px 16px;
+  align-items: center;
+  background: #0a0c0b;
   border-top: 1px solid #000; border-bottom: 1px solid #000;
-  min-height: 96px;
+  height: 106px;
 }
+.cell-wrap { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; align-items: center; }
+.holes { fill: #2e322e; display: block; }
 .frame-cell {
-  flex: 0 0 auto; width: 132px; min-height: 72px; cursor: pointer;
+  flex: 0 0 auto; width: 132px; height: 62px; cursor: pointer;
   background: linear-gradient(160deg, #232622, #1a1c1a);
   border: 1px solid var(--edge); border-radius: 2px;
   padding: 8px 9px; position: relative;
@@ -84,7 +84,7 @@ body {
 .frame-cell .fd { margin-top: auto; font-size: 11px; color: var(--bone-dim); font-family: var(--mono); }
 .frame-cell .fno { position: absolute; top: 4px; inset-inline-end: 6px; font-size: 10px; color: var(--steel); font-family: var(--mono); }
 .frame-add {
-  flex: 0 0 auto; width: 60px; min-height: 72px; cursor: pointer;
+  flex: 0 0 auto; width: 60px; height: 62px; cursor: pointer;
   background: transparent; border: 1px dashed var(--steel-dark); border-radius: 2px;
   color: var(--steel); font-size: 26px; font-family: var(--mono);
 }
@@ -111,6 +111,13 @@ body {
 }
 .gate-head .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 8px var(--red); }
 .gate-view { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; min-height: 200px; }
+.screen-mount { position: relative; display: flex; }
+.reg-marks {
+  position: absolute; inset: -12px; width: calc(100% + 24px); height: calc(100% + 24px);
+  pointer-events: none; overflow: visible;
+}
+.reg-marks path { fill: none; stroke: var(--red-lit); stroke-width: 1.6; }
+.reg-marks path.cross { stroke: var(--steel); stroke-width: 1; opacity: .8; }
 .gate-view .screen {
   width: min(100%, calc((100vh - 460px) * 0.75)); aspect-ratio: 16/9;
   border: 3px solid #000; outline: 1px solid var(--steel-dark);
@@ -132,13 +139,16 @@ body {
 /* transport dial */
 .transport { display: flex; align-items: center; gap: 16px; padding: 6px 16px; border-top: 1px solid #000; background: #1c1e1c; }
 .dial {
-  width: 52px; height: 52px; border-radius: 50%; flex: 0 0 auto;
-  background: conic-gradient(from 200deg, #3a3d3a, #232622 40%, #3a3d3a 75%, #232622);
-  border: 2px solid var(--edge); box-shadow: inset 0 3px 8px rgba(0,0,0,.7), 0 1px 0 #4a4d47;
-  display: flex; align-items: center; justify-content: center;
-  font-family: var(--mono); font-size: 11px; color: var(--bone);
+  width: 52px; height: 52px; flex: 0 0 auto;
   cursor: pointer; user-select: none;
+  filter: drop-shadow(0 1px 0 #4a4d47);
 }
+.dial:hover .dial-needle { stroke: #ff7a68; }
+.dial-body { fill: #232622; stroke: var(--edge); stroke-width: 2; }
+.dial-ring { fill: none; stroke: #3a3d3a; stroke-width: 1.4; }
+.dial-tick { stroke: var(--steel); stroke-width: 1.5; }
+.dial-needle { stroke: var(--red-lit); stroke-width: 2.5; stroke-linecap: round; }
+.dial-hub { fill: var(--red); }
 .transport input[type=range] { flex: 1; accent-color: var(--red); height: 4px; }
 .transport .tc { font-family: var(--mono); font-size: 12.5px; color: var(--bone); min-width: 96px; text-align: center; direction: ltr; }
 
@@ -190,7 +200,8 @@ body {
 .ribbon .track {
   flex: 1; display: flex; gap: 3px; min-height: 28px; padding: 3px;
   background:
-    repeating-linear-gradient(90deg, transparent 0 8px, #20231f 8px 12px) center / 100% 100%;
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='28'%3E%3Crect x='9' y='4' width='6' height='9' rx='1.5' fill='%2320231f'/%3E%3Crect x='9' y='16' width='6' height='9' rx='1.5' fill='%2320231f'/%3E%3C/svg%3E") 0 0 / 24px 28px repeat,
+    #101211;
   border: 1px solid #000; border-radius: 2px; overflow-x: auto;
 }
 .clip {

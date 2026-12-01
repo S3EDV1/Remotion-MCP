@@ -90,16 +90,28 @@ function consoleBar() {
 
 // ---------- film strip ----------
 function strip() {
+  const holeRow = (wd) => `<svg class="holes" width="${wd}" height="12" viewBox="0 0 ${wd} 12" aria-hidden="true"><rect x="${(wd - 10) / 2}" y="0" width="10" height="12" rx="2"/></svg>`;
   const cells = S.tl.scenes.map((sc, i) => `
-    <div class="frame-cell ${i === S.sel ? 'sel' : ''}" data-scene="${i}">
-      <span class="fno">${String(i + 1).padStart(2, '0')}</span>
-      <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
-      <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
-      <span class="fd">${sc.durationSec || 0}ث · ${SCENE_TYPES[sc.type] || sc.type}</span>
+    <div class="cell-wrap">
+      ${holeRow(132)}
+      <div class="frame-cell ${i === S.sel ? 'sel' : ''}" data-scene="${i}">
+        <span class="fno">${String(i + 1).padStart(2, '0')}</span>
+        <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
+        <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
+        <span class="fd">${sc.durationSec || 0}ث · ${SCENE_TYPES[sc.type] || sc.type}</span>
+      </div>
+      ${holeRow(132)}
     </div>`).join('');
   return `
   <div class="strip-wrap">
-    <div class="strip">${cells}<button class="frame-add" data-act="add-scene" title="أضف مشهد">+</button></div>
+    <div class="strip">
+      ${cells}
+      <div class="cell-wrap">
+        ${holeRow(60)}
+        <button class="frame-add" data-act="add-scene" title="أضف مشهد">+</button>
+        ${holeRow(60)}
+      </div>
+    </div>
     <div class="counters">
       <span>المشاهد <b>${S.tl.scenes.length}</b></span>
       <span>المدة <b>${fmt(totalSec())}</b></span>
@@ -128,13 +140,33 @@ function gate() {
   <div class="gate">
     <div class="gate-head"><span class="dot"></span>بوابة الفحص · معاينة تقريبية — الشكل النهائي بيتحدد في الرندر</div>
     <div class="gate-view">
-      <div class="screen ${cls}" lang="ar" dir="rtl" style="background:linear-gradient(160deg, ${th.bg1}, ${th.bg2})">
-        ${body}
-        <span class="approx">معاينة تقريبية</span>
+      <div class="screen-mount">
+        <svg class="reg-marks" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M6 0 L6 6 M0 6 L6 6" vector-effect="non-scaling-stroke"/>
+          <path d="M94 0 L94 6 M100 6 L94 6" vector-effect="non-scaling-stroke"/>
+          <path d="M6 100 L6 94 M0 94 L6 94" vector-effect="non-scaling-stroke"/>
+          <path d="M94 100 L94 94 M100 94 L94 94" vector-effect="non-scaling-stroke"/>
+          <path d="M50 47 L50 53 M47 50 L53 50" vector-effect="non-scaling-stroke" class="cross"/>
+        </svg>
+        <div class="screen ${cls}" lang="ar" dir="rtl" style="background:linear-gradient(160deg, ${th.bg1}, ${th.bg2})">
+          ${body}
+          <span class="approx">معاينة تقريبية</span>
+        </div>
       </div>
     </div>
     <div class="transport">
-      <div class="dial" data-act="dial" title="قدّم ثانية">▶|</div>
+      <svg class="dial" data-act="dial" title="قدّم ثانية" viewBox="0 0 60 60" role="button">
+        <circle cx="30" cy="30" r="27" class="dial-body"/>
+        <circle cx="30" cy="30" r="21" class="dial-ring"/>
+        ${Array.from({length: 12}, (_, i) => {
+          const a = (i * 30 - 90) * Math.PI / 180;
+          const x1 = 30 + 17 * Math.cos(a), y1 = 30 + 17 * Math.sin(a);
+          const x2 = 30 + 21 * Math.cos(a), y2 = 30 + 21 * Math.sin(a);
+          return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="dial-tick"/>`;
+        }).join('')}
+        <line x1="30" y1="30" x2="44" y2="16" class="dial-needle"/>
+        <circle cx="30" cy="30" r="3" class="dial-hub"/>
+      </svg>
       <input type="range" min="0" max="${totalSec()}" step="0.1" value="${S.scrub}" data-input="scrub">
       <div class="tc">${fmt(S.scrub)} / ${fmt(totalSec())}</div>
     </div>
