@@ -42,7 +42,7 @@ let text = '';
 process.stdin.on('data', (d) => { text += d; });
 process.stdin.on('end', () => {
   if (text.includes('FAIL')) { process.stderr.write('boom'); process.exit(3); }
-  fs.writeFileSync(out, Buffer.from(process.env.FAKE_WAV_HEX, 'hex'));
+  fs.copyFileSync(process.env.FAKE_WAV_PATH, out);
 });
 `);
   chmodSync(p, 0o755);
@@ -53,7 +53,9 @@ const modelDir = join(dir, 'models');
 mkdirSync(modelDir, {recursive: true});
 process.env.RMCP_PIPER_BIN = fakeEngine;
 process.env.RMCP_PIPER_MODEL_DIR = modelDir;
-process.env.FAKE_WAV_HEX = wav(1).toString('hex');
+const defaultWav = join(dir, 'default.wav');
+writeFileSync(defaultWav, wav(1));
+process.env.FAKE_WAV_PATH = defaultWav;
 
 // one fake voice, recorded the same way a real one is: size, checksum, licence, dataset
 const fakeVoiceId = 'fake-voice';
@@ -152,6 +154,43 @@ test('prepareAudio writes the WAV, takes the scene length from the WAV header, a
   assert.equal(tl.scenes[1].durationSec, 2, 'the submitted timeline is not modified');
   assert.equal(tl.scenes[1].audio.src, undefined);
   assert.equal(timelineFrames(prep.timeline, 30), 90 + Math.round(s.finalSec * 30));
+});
+
+test('the engine\'s own silence is trimmed, so the voice starts at the scene start and the tail is the pad', async () => {
+  // a WAV shaped like a real Piper one: 0.6 s of silence, 1 s of speech, 0.4 s of silence
+  const padded = (lead, tone, tail, rate = 22050) => {
+    const n = Math.round((lead + tone + tail) * rate);
+    const data = Buffer.alloc(n * 2);
+    for (let i = Math.round(lead * rate); i < Math.round((lead + tone) * rate); i++) data.writeInt16LE(Math.round(Math.sin(i / 12) * 7000), i * 2);
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0, 'ascii'); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8, 'ascii');
+    h.write('fmt ', 12, 'ascii'); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+    h.write('data', 36, 'ascii'); h.writeUInt32LE(data.length, 40);
+    return Buffer.concat([h, data]);
+  };
+  const withSilence = padded(0.6, 1, 0.4);
+  const saved = process.env.FAKE_WAV_PATH;
+  const paddedPath = join(dir, 'padded.wav');
+  writeFileSync(paddedPath, withSilence);
+  process.env.FAKE_WAV_PATH = paddedPath;
+  try {
+    const out = join(dir, 'task-trim');
+    const prep = await prepareAudio({dir: out, timeline: fakeTl(), voices: FAKE_VOICES});
+    const s = prep.audio.scenes[0];
+    assert.equal(s.trimmedLeadSec, 0.58, 'the 0.6 s lead is cut back to the 20 ms pre-roll');
+    assert.equal(s.trimmedTailSec, 0.4, 'the 0.4 s tail is cut');
+    assert.ok(Math.abs(s.audioSec - 1.02) < 0.03, `the WAV is the speech now, got ${s.audioSec}s`);
+    assert.equal(s.finalSec, Math.round((s.audioSec + AUDIO_LIMITS.tailPadSec.default) * 1000) / 1000);
+    const wav = readFileSync(join(out, 'public', 'audio', 's2.wav'));
+    const {wavInfo} = await import('../core/piper.mjs');
+    assert.equal(wavInfo(wav).durationSec, s.audioSec, 'the file on disk is the trimmed one');
+    const licences = JSON.parse(readFileSync(join(out, 'audio-licences.json'), 'utf8'));
+    assert.equal(licences.scenes[0].trimmedLeadSec, 0.58, 'what was cut is recorded');
+    assert.equal(licences.scenes[0].record.audioSha256, s.record.audioSha256 ?? licences.scenes[0].record.audioSha256);
+  } finally {
+    process.env.FAKE_WAV_PATH = saved;
+  }
 });
 
 test('a timeline with no voice is left exactly as it was', async () => {

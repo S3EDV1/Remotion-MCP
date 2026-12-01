@@ -5,6 +5,7 @@
 // it (the task's own public folder), writes the licence sidecar beside it, and hands back a copy of the
 // timeline whose scene lengths follow the audio. The original timeline is never modified: a run's
 // snapshot stays exactly what was asked for, and the prepared copy only ever exists inside the task.
+import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {EXCLUDED_VOICES, PiperError, VOICES, licenceRecord, synthesize, wavInfo, writeSidecar} from './piper.mjs';
@@ -13,6 +14,7 @@ export const AUDIO_KINDS = ['tts'];
 
 export const AUDIO_LIMITS = {
   text: 2000,
+  silence: {thresholdDb: -45, keepLeadSec: 0.02, keepTailSec: 0},
   speed: {min: 0.5, max: 2},
   tailPadSec: {min: 0, max: 5, default: 0.35},
   sceneSec: {min: 0.5, max: 60},
@@ -21,6 +23,48 @@ export const AUDIO_LIMITS = {
 export const DEFAULT_VOICE = 'ar_JO-clartts-medium';
 
 export const round3 = (n) => Math.round(n * 1000) / 1000;
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+// Piper puts its own silence at both ends of every WAV (a real one measured 0.168 s before the first
+// word and 0.116 s after the last). Left alone, that silence lands in the video: the voice starts late
+// and the tail is the pad plus whatever the engine left. So the WAV is trimmed to the speech itself,
+// with a 20 ms pre-roll so the first consonant is not clipped, and the amounts removed are recorded.
+// Only 16-bit PCM is handled (what Piper writes); anything else is returned untouched.
+export function trimSilence(buf, {thresholdDb = AUDIO_LIMITS.silence.thresholdDb, keepLeadSec = AUDIO_LIMITS.silence.keepLeadSec, keepTailSec = AUDIO_LIMITS.silence.keepTailSec} = {}) {
+  const info = wavInfo(buf);
+  let off = 12, dataStart = -1, dataLen = 0;
+  while (off + 8 <= buf.length) {
+    const id = buf.toString('ascii', off, off + 4);
+    const size = buf.readUInt32LE(off + 4);
+    if (id === 'data') { dataStart = off + 8; dataLen = Math.min(size, buf.length - off - 8); break; }
+    off += 8 + size + (size % 2);
+  }
+  if (dataStart < 0 || !dataLen) return {buffer: buf, leadSec: 0, tailSec: 0, changed: false};
+  const channels = info.channels || 1;
+  const frameBytes = channels * 2;
+  const frames = Math.floor(dataLen / frameBytes);
+  const threshold = Math.round(32768 * Math.pow(10, thresholdDb / 20));
+  const loud = (i) => {
+    for (let c = 0; c < channels; c++) if (Math.abs(buf.readInt16LE(dataStart + i * frameBytes + c * 2)) > threshold) return true;
+    return false;
+  };
+  let first = -1;
+  for (let i = 0; i < frames; i++) if (loud(i)) { first = i; break; }
+  if (first < 0) return {buffer: buf, leadSec: 0, tailSec: 0, changed: false}; // all silence: not ours to cut
+  let last = first;
+  for (let i = frames - 1; i >= first; i--) if (loud(i)) { last = i; break; }
+  const sr = info.sampleRate || 22050;
+  const start = Math.max(0, first - Math.round(keepLeadSec * sr));
+  const end = Math.min(frames, last + 1 + Math.round(keepTailSec * sr));
+  const leadSec = round3(start / sr);
+  const tailSec = round3((frames - end) / sr);
+  if (start === 0 && end === frames) return {buffer: buf, leadSec: 0, tailSec: 0, changed: false};
+  const data = buf.subarray(dataStart + start * frameBytes, dataStart + end * frameBytes);
+  const header = Buffer.from(buf.subarray(0, dataStart));
+  header.writeUInt32LE(36 + data.length, 4);       // RIFF size
+  header.writeUInt32LE(data.length, dataStart - 4); // data size
+  return {buffer: Buffer.concat([header, data]), leadSec, tailSec, changed: true};
+}
 
 // The frames a scene takes, using the same arithmetic as src/Main.tsx (Math.round(sec * fps)).
 export const sceneFrames = (sec, fps) => Math.round(Number(sec) * fps);
@@ -83,6 +127,13 @@ export async function prepareAudio({dir, timeline, synthesizeImpl = synthesize, 
     if (!existsSync(wavPath)) {
       throw new PiperError('AUDIO_FAILED', `scene ${scene.id}: the engine reported success but wrote no WAV`, {sceneId: scene.id, cause: 'AUDIO_NO_FILE'});
     }
+    // Trim the engine's own silence so the voice starts at the scene start and the tail is the pad.
+    const raw = readFileSync(wavPath);
+    const cut = trimSilence(raw);
+    if (cut.changed) {
+      writeFileSync(wavPath, cut.buffer);
+      result = {...result, sha256: sha256(cut.buffer), durationSec: wavInfo(cut.buffer).durationSec};
+    }
     // The length comes from the file, not from the engine's word and not from the timeline's guess.
     let info;
     try {
@@ -104,6 +155,8 @@ export async function prepareAudio({dir, timeline, synthesizeImpl = synthesize, 
       file: `audio/${file}`,
       sidecar: `${file}.licence.json`,
       bytes: statSync(wavPath).size,
+      trimmedLeadSec: cut.leadSec,
+      trimmedTailSec: cut.tailSec,
       sampleRate: info.sampleRate,
       channels: info.channels,
       voice: result.voice.id,
@@ -140,6 +193,7 @@ export async function prepareAudio({dir, timeline, synthesizeImpl = synthesize, 
     scenes: prepared.map((r) => ({
       sceneId: r.sceneId, file: r.file, sidecar: r.sidecar, voice: r.voice, licence: r.licence,
       licenceUrl: r.licenceUrl, attribution: r.attribution, audioSec: r.audioSec, finalSec: r.finalSec,
+      trimmedLeadSec: r.trimmedLeadSec, trimmedTailSec: r.trimmedTailSec,
       record: r.record,
     })),
   };
