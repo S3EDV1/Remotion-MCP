@@ -1,0 +1,30 @@
+diff --git a/core/audio.mjs b/core/audio.mjs
+index c4d3462..a037b32 100644
+--- a/core/audio.mjs
++++ b/core/audio.mjs
+@@ -14,7 +14,9 @@ export const AUDIO_KINDS = ['tts'];
+ 
+ export const AUDIO_LIMITS = {
+   text: 2000,
+-  silence: {thresholdDb: -45, keepLeadSec: 0.02, keepTailSec: 0},
++  // 50 ms kept after the last loud sample so a soft final consonant is not clipped; tuned by ear
++  // later if the voice sounds cut off.
++  silence: {thresholdDb: -45, keepLeadSec: 0.02, keepTailSec: 0.05},
+   speed: {min: 0.5, max: 2},
+   tailPadSec: {min: 0, max: 5, default: 0.35},
+   sceneSec: {min: 0.5, max: 60},
+diff --git a/tests/audio.test.mjs b/tests/audio.test.mjs
+index fca216d..085f6c8 100644
+--- a/tests/audio.test.mjs
++++ b/tests/audio.test.mjs
+@@ -179,8 +179,8 @@ test('the engine\'s own silence is trimmed, so the voice starts at the scene sta
+     const prep = await prepareAudio({dir: out, timeline: fakeTl(), voices: FAKE_VOICES});
+     const s = prep.audio.scenes[0];
+     assert.equal(s.trimmedLeadSec, 0.58, 'the 0.6 s lead is cut back to the 20 ms pre-roll');
+-    assert.equal(s.trimmedTailSec, 0.4, 'the 0.4 s tail is cut');
+-    assert.ok(Math.abs(s.audioSec - 1.02) < 0.03, `the WAV is the speech now, got ${s.audioSec}s`);
++    assert.equal(s.trimmedTailSec, 0.35, 'the 0.4 s tail is cut back to the 50 ms kept after the speech');
++    assert.ok(Math.abs(s.audioSec - 1.07) < 0.03, `the WAV is the speech plus the 20 ms/50 ms margins, got ${s.audioSec}s`);
+     assert.equal(s.finalSec, Math.round((s.audioSec + AUDIO_LIMITS.tailPadSec.default) * 1000) / 1000);
+     const wav = readFileSync(join(out, 'public', 'audio', 's2.wav'));
+     const {wavInfo} = await import('../core/piper.mjs');
