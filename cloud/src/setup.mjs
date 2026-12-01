@@ -1,0 +1,24 @@
+// Honest setup report: reads what is really present on this deployment.
+// It never returns a secret value, only whether something exists.
+const has = (v) => typeof v === 'string' ? v.trim().length > 0 : Boolean(v);
+const bound = (b) => Boolean(b) && typeof b === 'object';
+
+export function setupReport(env) {
+  const items = [
+    {id: 'd1', label: 'Cloudflare D1 database (binding DB)', required: true, set: bound(env.DB),
+      unlocks: 'saved projects and run history', how: 'wrangler d1 create, then put the id in wrangler.toml and run schema.sql'},
+    {id: 'r2', label: 'Cloudflare R2 bucket (binding BUCKET)', required: true, set: bound(env.BUCKET),
+      unlocks: 'file storage: uploads, render snapshots and finished MP4s', how: 'wrangler r2 bucket create, then bind it as BUCKET in wrangler.toml'},
+    {id: 'callback', label: 'CALLBACK_SECRET', required: true, set: has(env.CALLBACK_SECRET),
+      unlocks: 'the render runner can read snapshots and report results', how: 'wrangler secret put CALLBACK_SECRET, and add the same value as a GitHub Actions secret'},
+    {id: 'github', label: 'GITHUB_TOKEN + RENDER_REPO + RENDER_WORKFLOW', required: true,
+      set: has(env.GITHUB_TOKEN) && has(env.RENDER_REPO) && has(env.RENDER_WORKFLOW),
+      unlocks: 'rendering videos through GitHub Actions', how: 'fine-grained token with Actions write on your render repo; set RENDER_REPO and RENDER_WORKFLOW in wrangler.toml'},
+    {id: 'password', label: 'APP_PASSWORD', required: false, set: has(env.APP_PASSWORD),
+      unlocks: 'protects your URL so strangers cannot use your render minutes (open if unset)', how: 'wrangler secret put APP_PASSWORD'},
+    {id: 'ai', label: 'AI API keys', required: false, set: has(env.AI_API_KEY),
+      unlocks: 'future AI features only, not needed for V1', how: 'not used yet'},
+  ];
+  const ready = items.filter((i) => i.required).every((i) => i.set);
+  return {ready, items: items.map((i) => ({...i, status: i.set ? 'set' : (i.required ? 'missing' : 'optional-not-set')}))};
+}

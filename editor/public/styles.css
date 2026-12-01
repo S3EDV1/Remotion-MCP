@@ -684,3 +684,26 @@ body::after { /* vignette */
 }
 .runstrip .rdur { min-width: 46px; }
 .runstrip .rl2 { min-width: 50px; }
+
+/* ---------- cloud connection + setup checklist ---------- */
+.hint { font-size: 12px; color: var(--bone-dim); margin-top: 8px; line-height: 1.75; }
+.conn input[dir="ltr"] { font-family: var(--latin); letter-spacing: .3px; }
+.setup-grid { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.set-item {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  background: linear-gradient(180deg, #1e211d, #191c18);
+  border: 1px solid var(--edge); border-radius: 4px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
+}
+.set-item .nlamp { position: static; margin-top: 5px; flex: 0 0 auto; }
+.set-item .grow { flex: 1; }
+.set-item .t { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.set-item .s { font-size: 12px; color: var(--bone-dim); }
+.set-item .s.how { color: #8f8878; font-size: 11px; margin-top: 3px; }
+.set-item.set { border-color: #3f4c38; }
+.set-item.missing { border-color: #5a2b22; }
+.badge.req { background: linear-gradient(180deg, #6b2115, #4a1710); color: #f3cfc8; }
+.badge.opt { background: #24271f; color: var(--bone-dim); }
+.badge.dispatched { background: linear-gradient(180deg, #3f4f6b, #2b3750); color: #cfdcef; }
+/* mixed Arabic + Latin lines: keep the base direction RTL so they sit at the start */
+.card .s, .set-item .s { direction: rtl; unicode-bidi: isolate; text-align: right; }

@@ -3,6 +3,8 @@
 // runs, assets (R2) and the signed callback from the render runner (D1).
 import {gateOk} from './gate.mjs';
 import {verify} from './hmac.mjs';
+import {setupReport} from './setup.mjs';
+import {validateTimeline as coreValidate} from '../../core/validate.mjs';
 const newId = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 import {registry} from './nodes.mjs';
 
@@ -16,26 +18,10 @@ async function sha256Hex(buf) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// ---- validation (server side, mirrors the node contract) ----
-const SCENE_TYPES = new Set(['title', 'text', 'bullets', 'outro', 'image', 'audio']);
+// ---- validation: one source of truth, the same core the local worker and runner use ----
 export function validateTimeline(tl) {
-  const errors = [];
-  if (!tl || typeof tl !== 'object') return ['timeline must be an object'];
-  const meta = tl.meta || {};
-  if (!meta.title || typeof meta.title !== 'string') errors.push('meta.title is required');
-  const fps = Number(meta.fps);
-  if (!Number.isFinite(fps) || fps < 1 || fps > 60) errors.push('meta.fps must be 1..60');
-  const scenes = Array.isArray(tl.scenes) ? tl.scenes : null;
-  if (!scenes || scenes.length === 0) errors.push('timeline needs at least one scene');
-  else scenes.forEach((sc, i) => {
-    if (!sc || typeof sc !== 'object') return errors.push(`scene ${i + 1} is not an object`);
-    if (!SCENE_TYPES.has(sc.type)) errors.push(`scene ${i + 1}: unknown type ${sc.type}`);
-    const d = Number(sc.durationSec);
-    if (!Number.isFinite(d) || d < 0.5 || d > 60) errors.push(`scene ${i + 1}: durationSec must be 0.5..60`);
-    if (sc.type !== 'image' && sc.type !== 'audio' && !String(sc.text || '').trim()) errors.push(`scene ${i + 1}: text is empty`);
-    if ((sc.type === 'image' || sc.type === 'audio') && !sc.assetId) errors.push(`scene ${i + 1}: assetId is required`);
-  });
-  return errors;
+  const res = coreValidate(tl);
+  return res.ok ? [] : res.problems.filter((p) => p.severity === 'error').map((p) => `${p.field || ''} ${p.message}`.trim());
 }
 
 // ---- handlers ----
@@ -150,7 +136,7 @@ async function requestRender(request, env, projectId, baseUrl) {
   await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(newId('evt'), runId, 'run.created', JSON.stringify({snapshotKey, sha256: hash}), ts).run();
 
-  const dispatch = await dispatchRender(env, {runId, snapshotKey, ratio: snapshot.ratio, callbackUrl: `${baseUrl}/api/render-callback`});
+  const dispatch = await dispatchRender(env, {runId, snapshotKey, ratio: snapshot.ratio, callbackUrl: baseUrl});
   await env.DB.prepare('UPDATE runs SET status = ?, dispatch = ?, updated_at = ? WHERE id = ?')
     .bind(dispatch === 'dispatched' ? 'dispatched' : 'queued', dispatch, now(), runId).run();
   return json({ok: true, run: {id: runId, status: dispatch === 'dispatched' ? 'dispatched' : 'queued', dispatch, snapshotKey, sha256: hash}}, 202);
@@ -216,6 +202,35 @@ async function getVideo(env, id) {
   return new Response(obj.body, {headers: {'content-type': 'video/mp4', 'cache-control': 'private, max-age=3600'}});
 }
 
+// Runner-facing endpoints. No R2 keys ever leave Cloudflare: the runner reads the
+// snapshot and uploads the MP4 through these, each call signed with CALLBACK_SECRET.
+async function runnerAuth(request, env, message) {
+  if (!env.CALLBACK_SECRET) return false;
+  return verify(env.CALLBACK_SECRET, message, request.headers.get('x-signature') || '');
+}
+
+async function runnerSnapshot(request, env, url) {
+  const runId = url.searchParams.get('runId') || '';
+  if (!(await runnerAuth(request, env, `snapshot:${runId}`))) return bad('bad signature', 401);
+  const obj = await env.BUCKET.get(`snapshots/${runId}.json`);
+  if (!obj) return bad('snapshot not found', 404);
+  return new Response(obj.body, {headers: {'content-type': 'application/json'}});
+}
+
+async function runnerUpload(request, env, url) {
+  const runId = url.searchParams.get('runId') || '';
+  const bytes = await request.arrayBuffer();
+  const hash = await sha256Hex(bytes);
+  if (hash !== (request.headers.get('x-sha256') || '')) return bad('sha256 does not match the uploaded bytes', 400);
+  if (!(await runnerAuth(request, env, `upload:${runId}:${hash}`))) return bad('bad signature', 401);
+  const run = await env.DB.prepare('SELECT id FROM runs WHERE id = ?').bind(runId).first();
+  if (!run) return bad('run not found', 404);
+  if (bytes.byteLength === 0) return bad('empty upload', 400);
+  const key = `videos/${runId}.mp4`;
+  await env.BUCKET.put(key, bytes, {httpMetadata: {contentType: 'video/mp4'}});
+  return json({ok: true, r2Key: key, bytes: bytes.byteLength, sha256: hash});
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -225,10 +240,14 @@ export default {
     // The signed runner callback has its own HMAC check and never uses the gate.
     if (path === '/api/render-callback' && method === 'POST') return renderCallback(request, env);
 
+    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD)});
+    if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
+    if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
+
     // The one and only access check. Off unless APP_PASSWORD is set.
     if (path.startsWith('/api/') && !(await gateOk(request, env))) return bad('password required', 401);
 
-    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD)});
+    if (path === '/api/setup') return json({ok: true, ...setupReport(env)});
     if (path === '/api/nodes') return json({ok: true, ...registry()});
     if (path === '/api/projects' && method === 'GET') return listProjects(env);
     if (path === '/api/projects' && method === 'POST') return createProject(request, env);

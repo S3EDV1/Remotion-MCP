@@ -1,0 +1,27 @@
+name: Render demo video (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      timeline: {description: 'Timeline JSON path', default: 'timelines/instinct-ar.json'}
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ratio: ['9x16', '16x9', '1x1', '4x5']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci || npm install
+      - name: Install Chrome deps
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 libxkbcommon0 libxdamage1 libasound2t64 || true
+      - name: Render
+        run: |
+          START=$(date +%s)
+          node scripts/render.mjs --timeline "${{ inputs.timeline || 'timelines/instinct-ar.json' }}" --ratio "${{ matrix.ratio }}" --out out/video.mp4
+          echo "${{ matrix.ratio }} render_seconds=$(( $(date +%s) - START ))" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: {name: 'video-${{ matrix.ratio }}', path: out/video.mp4, retention-days: 14, if-no-files-found: error}

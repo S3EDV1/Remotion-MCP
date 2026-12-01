@@ -4,8 +4,46 @@
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-const api = async (path, opts) => {
-  const r = await fetch(path, opts ? {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(opts)} : undefined);
+// Two back ends, one editor. With no cloud URL saved, every call goes to the
+// local server on this machine. With one, the same calls go to the deployed
+// Cloudflare Worker and carry the shared password when the deployment has one.
+const CLOUD_STORE = 'montaj.cloud.v1';
+function loadCloud() {
+  try {
+    const raw = localStorage.getItem(CLOUD_STORE);
+    if (!raw) return {url: '', password: ''};
+    const p = JSON.parse(raw);
+    return {url: String(p.url || '').trim().replace(/\/+$/, ''), password: String(p.password || '')};
+  } catch { return {url: '', password: ''}; }
+}
+function saveCloud(cfg) {
+  try { localStorage.setItem(CLOUD_STORE, JSON.stringify(cfg)); } catch { /* private mode: stays for this tab only */ }
+}
+const cloudOn = () => Boolean(S.cloud.url);
+const fmtClock = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso || '').slice(11, 19);
+  return d.toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+};
+const fmtWhen = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace('T', ' ');
+  try {
+    return d.toLocaleString('ar-EG', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+  } catch { return d.toISOString().slice(0, 16).replace('T', ' '); }
+};
+
+const api = async (path, opts, method = 'POST') => {
+  const base = cloudOn() ? S.cloud.url : '';
+  const headers = {};
+  if (cloudOn() && S.cloud.password) headers['x-app-password'] = S.cloud.password;
+  const init = opts
+    ? {method, headers: {...headers, 'content-type': 'application/json'}, body: JSON.stringify(opts)}
+    : {headers};
+  let r;
+  try { r = await fetch(base + path, init); }
+  catch (e) { return {status: 0, body: {ok: false, error: {code: 'NETWORK', message: String(e?.message || e)}}}; }
   const j = await r.json().catch(() => ({}));
   return {status: r.status, body: j};
 };
@@ -47,15 +85,52 @@ const S = {
   problems: [],
   dirty: false,
   activeTask: null,
+  cloud: loadCloud(),
+  cloudDraft: loadCloud(),
+  health: null,
+  setup: null,
+  blobs: {},
 };
 
 window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/editor'; S.msg = null; render(); });
 
+// A cloud run is shown as a task so the run log keeps one shape in both modes.
+// Nothing is invented: a run without video bytes in R2 has no video here.
+const RUN_STATE = {queued: 'queued', dispatched: 'dispatched', running: 'running', done: 'done', failed: 'failed', stopped: 'stopped'};
+function runToTask(r) {
+  return {
+    id: r.id, state: RUN_STATE[r.status] || r.status, progress: Number(r.progress) || 0,
+    ratio: r.ratio, projectName: r.project_name || '', createdAt: r.created_at,
+    renderSeconds: r.render_seconds ?? null, bytes: r.bytes ?? null,
+    error: r.error_code ? {code: r.error_code, message: r.error_message || ''} : null,
+    dispatch: r.dispatch || null,
+    videoUrl: null, hasVideo: Boolean(r.video_key),
+  };
+}
+
 async function refreshState() {
+  if (cloudOn()) {
+    const [p, r, h] = await Promise.all([api('/api/projects'), api('/api/runs'), api('/api/health')]);
+    if (p.body.ok) S.projects = (p.body.projects || []).map((x) => ({id: x.id, name: x.name, runs: x.runs || 0, updatedAt: x.updatedAt}));
+    if (r.body.ok) S.tasks = (r.body.runs || []).map(runToTask);
+    S.health = h.body?.ok ? h.body : {ok: false, gate: null};
+    S.worker = {alive: Boolean(h.body?.ok), cloud: true, pid: null};
+    return;
+  }
   const {body} = await api('/api/state');
   if (body.worker) S.worker = body.worker;
   if (body.tasks) S.tasks = body.tasks;
   if (body.projects) S.projects = body.projects;
+}
+
+async function loadSetup() {
+  if (!cloudOn()) { S.setup = null; render(); return; }
+  if (S.setupLoading) return;
+  S.setupLoading = true;
+  const {status, body} = await api('/api/setup');
+  S.setupLoading = false;
+  S.setup = body.ok ? body : {error: status === 401 ? 'كلمة السر مطلوبة أو غلط' : (body.error || 'مقدرناش نقرأ حالة الإعداد')};
+  render();
 }
 setInterval(async () => {
   if (S.route === '/tasks' || S.activeTask) { await refreshState(); render(); }
@@ -78,8 +153,12 @@ const frames = () => Math.round(totalSec() * (S.tl.meta.fps || 30));
 function consoleBar() {
   const w = S.worker;
   const busy = S.tasks.some((t) => t.state === 'running');
-  const lampCls = w.alive ? (busy ? 'lamp busy' : 'lamp on') : 'lamp';
-  const lampTxt = w.alive ? (busy ? 'العامل بيرندر' : 'العامل متصل') : 'الرندر غير متصل';
+  const cloud = cloudOn();
+  const cloudOk = cloud && S.health?.ok;
+  const lampCls = cloud ? (cloudOk ? (busy ? 'lamp busy' : 'lamp on') : 'lamp') : w.alive ? (busy ? 'lamp busy' : 'lamp on') : 'lamp';
+  const lampTxt = cloud
+    ? (cloudOk ? (busy ? 'السحابة بترندر' : 'متصل بالسحابة') : 'السحابة مش متصلة')
+    : (w.alive ? (busy ? 'العامل بيرندر' : 'العامل متصل') : 'الرندر غير متصل');
   const on = (r) => (S.route === r ? 'on' : '');
   return `
   <header class="console">
@@ -88,6 +167,7 @@ function consoleBar() {
       <a href="#/editor" class="${on('/editor')}">طاولة المونتاج</a>
       <a href="#/projects" class="${on('/projects')}">المشاريع</a>
       <a href="#/tasks" class="${on('/tasks')}">سجل المهام</a>
+      <a href="#/setup" class="${on('/setup')}">الإعداد</a>
     </nav>
     <div class="spacer"></div>
     <div class="pipeline" title="حالة خط الإنتاج">
@@ -96,6 +176,7 @@ function consoleBar() {
     </div>
     <div class="leds">
       <span class="led on"><i></i>PWR</span>
+      <span class="led ${cloudOk ? 'on' : ''}"><i></i>NET</span>
       <span class="led ${busy ? 'busy' : ''}"><i></i>WRK</span>
       <span class="led ${w.alive ? 'on' : ''}"><i></i>ENG</span>
     </div>
@@ -260,7 +341,9 @@ function bench() {
       <h3>التصدير</h3>
       <div class="field"><label>المقاس</label><div class="seg">${seg}</div></div>
       <button class="btn" data-act="export">ولّد الفيديو</button>
-      ${S.worker.alive ? '' : '<p style="font-size:12px;color:var(--bone-dim);margin-top:8px">العامل مش شغال دلوقتي. أول ما تدوس توليد هنحاول نشغّله على الجهاز ده؛ لو مقدرناش هنقولك بصراحة ومش هنعمل مهمة وهمية.</p>'}
+      ${cloudOn()
+        ? `<p class="hint">الرندر بيتم على GitHub Actions من المشروع المحفوظ. التشغيل بيتسجل هنا الأول، ولو الريبو مش مضبوط هنقولك إنه ماتبعتش.</p>`
+        : S.worker.alive ? '' : '<p class="hint">العامل مش شغال دلوقتي. أول ما تدوس توليد هنحاول نشغّله على الجهاز ده؛ لو مقدرناش هنقولك بصراحة ومش هنعمل مهمة وهمية.</p>'}
     </div>`;
 
   const logPanel = `
@@ -326,16 +409,20 @@ function projectsPage() {
   const list = S.projects.length ? S.projects.map((p) => `
     <div class="card runnode">
       <span class="nodechip">PRJ · ${esc(String(p.id).slice(-4))}</span>
-      <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes} مشاهد · آخر تعديل ${esc((p.updatedAt || '').slice(0, 16).replace('T', ' '))}</div></div>
+      <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes != null ? `${p.scenes} مشاهد` : `${p.runs || 0} تشغيل`} · آخر تعديل ${esc(fmtWhen(p.updatedAt))}</div></div>
       <button class="btn ghost small" data-open="${p.id}">افتح</button>
     </div>`).join('') : '<div class="card"><div class="grow">مفيش مشاريع محفوظة لسه. ابدأ من طاولة المونتاج واعمل احفظ.</div></div>';
   return `<div class="page"><h2>المشاريع المحفوظة</h2>${banner()}${list}</div>`;
 }
 
-const STATE_AR = {queued: 'في الانتظار', running: 'بيرندر', done: 'خلص', failed: 'فشل', stopped: 'اتوقف'};
+const STATE_AR = {queued: 'في الانتظار', dispatched: 'اتبعت لـ Actions', running: 'بيرندر', done: 'خلص', failed: 'فشل', stopped: 'اتوقف'};
 function tasksPage() {
   const w = S.worker;
-  const wtxt = w.alive ? `العامل شغال (pid ${w.pid})` : 'الرندر غير متصل: مفيش عامل شغال على الجهاز. شغّله بـ npm run worker، أو اعمل تصدير من المحرر وهو هيحاول يشغّله.';
+  const wtxt = cloudOn()
+    ? (S.health?.ok
+        ? `متصل بالسحابة: ${S.cloud.url}${S.health.gate ? ' · محمي بكلمة سر' : ' · بدون كلمة سر'}`
+        : 'السحابة مش متصلة — راجع صفحة الإعداد.')
+    : (w.alive ? `العامل شغال (pid ${w.pid})` : 'الرندر غير متصل: مفيش عامل شغال على الجهاز. شغّله بـ npm run worker، أو اعمل تصدير من المحرر وهو هيحاول يشغّله.');
 
   const rows = S.tasks.slice(0, 8);
   const maxDur = Math.max(1, ...rows.map((t) => t.renderSeconds || (t.state === 'running' ? Math.max(1, (t.progress || 0) / 100 * 8) : 1)));
@@ -348,7 +435,7 @@ function tasksPage() {
           const wpc = Math.max(3, Math.min(100, (dur / maxDur) * 100));
           const label = t.renderSeconds != null ? `${t.renderSeconds}ث` : (t.state === 'running' ? `${t.progress || 0}%` : '—');
           return `<div class="runrow">
-            <span class="rl2">${esc((t.createdAt || '').slice(11, 19))}</span>
+            <span class="rl2">${esc(fmtClock(t.createdAt))}</span>
             <span class="runbar-wrap"><i class="runbar ${t.state}" style="width:${wpc.toFixed(1)}%"></i></span>
             <span class="rdur">${label}</span>
             <span class="nlamp ${t.state === 'done' ? 'ok' : t.state === 'running' ? 'run' : t.state === 'failed' ? 'bad' : ''}"></span>
@@ -363,20 +450,71 @@ function tasksPage() {
       <span class="nodechip">RUN · ${esc(String(t.id).slice(-4))}</span>
       <div class="grow">
         <div class="t">${esc(t.projectName || t.id)} <span class="badge ${t.state}">${STATE_AR[t.state] || t.state}</span></div>
-        <div class="s">${t.id} · ${RATIO_LABEL[t.ratio] || t.ratio} · ${esc((t.createdAt || '').slice(11, 19))}${t.renderSeconds != null ? ` · رندر في ${t.renderSeconds}ث` : ''}${t.bytes ? ` · ${Math.round(t.bytes / 1024)} ك.ب` : ''}</div>
+        <div class="s">${t.id} · ${RATIO_LABEL[t.ratio] || t.ratio} · ${esc(fmtWhen(t.createdAt))}${t.renderSeconds != null ? ` · رندر في ${t.renderSeconds}ث` : ''}${t.bytes ? ` · ${Math.round(t.bytes / 1024)} ك.ب` : ''}</div>
         ${t.state === 'running' ? `<div class="meter"><i style="width:${t.progress}%"></i></div>` : ''}
         ${t.error ? `<div class="errtext">${esc(t.error.code)}: ${esc(t.error.message)}</div>` : ''}
+        ${t.dispatch && t.dispatch !== 'dispatched' && t.state === 'queued' ? `<div class="errtext">${esc(t.dispatch)}</div>` : ''}
       </div>
       ${t.videoUrl ? `<video class="player" controls preload="metadata" src="${t.videoUrl}"></video>` : ''}
+      ${!t.videoUrl && t.hasVideo ? (S.blobs[t.id] ? `<video class="player" controls preload="metadata" src="${S.blobs[t.id]}"></video>` : `<button class="btn ghost small" data-video="${t.id}">شغّل الفيديو</button>`) : ''}
     </div>`).join('') : '<div class="card"><div class="grow">مفيش مهام لسه.</div></div>';
 
   return `<div class="page"><h2>سجل المهام</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
 }
 
+// ---------- setup checklist (cloud) ----------
+function connPanel() {
+  const h = S.health || {};
+  const state = !cloudOn()
+    ? 'حالياً على السيرفر المحلي (npm run editor).'
+    : (h.ok ? `متصل بـ ${esc(S.cloud.url)} · ${h.gate ? 'البوابة مقفولة بكلمة سر' : 'البوابة مفتوحة بدون كلمة سر'}` : `مش قادر أوصل لـ ${esc(S.cloud.url)}`);
+  return `
+    <div class="plate conn">
+      <h3>الاتصال بالسيرفر <span class="nodechip">API</span></h3>
+      <div class="field"><label>عنوان الـ API</label><input type="text" dir="ltr" placeholder="https://your-worker.workers.dev" value="${esc(S.cloudDraft.url)}" data-cloud="url"></div>
+      <div class="field"><label>كلمة السر المشتركة (لو مفعّلة على السيرفر)</label><input type="password" dir="ltr" autocomplete="off" value="${esc(S.cloudDraft.password)}" data-cloud="password"></div>
+      <div class="row">
+        <button class="btn small" data-act="cloud-save">اتصل واحفظ</button>
+        <button class="btn ghost small" data-act="cloud-clear">ارجع للسيرفر المحلي</button>
+      </div>
+      <p class="hint">${state}</p>
+      <p class="hint">عنوان السيرفر وكلمة السر بيتحفظوا في المتصفح ده بس، ومش بيتبعتوا لأي مكان غير سيرفرك.</p>
+    </div>`;
+}
+
+function setupPage() {
+  const st = S.setup;
+  const items = st?.items || [];
+  const rows = items.map((it) => `
+    <div class="set-item ${it.status}">
+      <span class="nlamp ${it.status === 'set' ? 'ok' : it.status === 'missing' ? 'bad' : ''}"></span>
+      <div class="grow">
+        <div class="t">${esc(it.label)} ${it.required ? '<span class="badge req">مطلوب</span>' : '<span class="badge opt">اختياري</span>'}</div>
+        <div class="s">${it.status === 'set' ? 'مضبوط' : it.status === 'missing' ? 'ناقص' : 'مش مضبوط (اختياري)'}${it.unlocks ? ` · بيفتح: ${esc(it.unlocks)}` : ''}</div>
+        ${it.status === 'set' ? '' : (it.how ? `<div class="s how">إزاي: ${esc(it.how)}</div>` : '')}
+      </div>
+    </div>`).join('');
+  const body = !cloudOn()
+    ? '<p class="hint">قائمة الإعداد بتتقرأ من السيرفر السحابي. حط عنوان الـ API فوق الأول.</p>'
+    : st?.error
+      ? `<div class="banner err">${esc(st.error)}</div>`
+      : st
+        ? `<div class="banner ${st.ready ? 'okb' : 'note'}">${st.ready ? 'كل الحاجات المطلوبة مضبوطة على السيرفر.' : 'فيه حاجات مطلوبة ناقصة: الرندر الحقيقي مش هيشتغل قبل ما تتضبط.'}</div><div class="setup-grid">${rows}</div>`
+        : '<p class="hint">بتقرأ حالة الإعداد…</p>';
+  return `<div class="page"><h2>الإعداد</h2>${banner()}${connPanel()}
+    <div class="plate">
+      <h3>قائمة الإعداد <span class="json-tag">/api/setup</span></h3>
+      ${body}
+      ${cloudOn() ? '<button class="btn ghost small" data-act="reload-setup">اقرأ تاني</button>' : ''}
+      <p class="hint">الأرقام دي مقروءة من السيرفر نفسه: الحاجة إما موجودة أو لأ، والقيم نفسها مش بتطلع للمتصفح.</p>
+    </div></div>`;
+}
+
 // ---------- render & events ----------
 function render() {
-  const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : editorPage();
+  const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : S.route === '/setup' ? setupPage() : editorPage();
   $('#app').innerHTML = consoleBar() + page;
+  if (S.route === '/setup' && cloudOn() && !S.setup) loadSetup();
 }
 
 function mutate(fn) { fn(); S.dirty = true; render(); }
@@ -394,8 +532,47 @@ document.addEventListener('click', async (e) => {
     if (body.ok) { S.projectId = body.project.id; S.projectName = body.project.name; S.tl = body.project.timeline; S.sel = 0; S.scrub = 0; S.dirty = false; location.hash = '#/editor'; S.msg = {kind: 'ok', text: `اتفتح «${body.project.name}»`}; render(); }
     return;
   }
+  const vidBtn = e.target.closest('[data-video]');
+  if (vidBtn && cloudOn()) {
+    const id = vidBtn.dataset.video;
+    S.msg = {kind: 'note', text: 'بنجيب الفيديو من السحابة…'}; render();
+    const headers = S.cloud.password ? {'x-app-password': S.cloud.password} : {};
+    try {
+      const r = await fetch(`${S.cloud.url}/api/runs/${id}/video`, {headers});
+      if (!r.ok) { S.msg = {kind: 'err', text: `الفيديو مش متاح (${r.status})`}; render(); return; }
+      S.blobs[id] = URL.createObjectURL(await r.blob());
+      S.msg = null;
+    } catch (err) {
+      S.msg = {kind: 'err', text: `مش قادر أجيب الفيديو: ${String(err?.message || err)}`};
+    }
+    render(); return;
+  }
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
+  if (act === 'cloud-save') {
+    const url = String(S.cloudDraft.url || '').trim().replace(/\/+$/, '');
+    if (url && !/^https?:\/\//i.test(url)) { S.msg = {kind: 'err', text: 'العنوان لازم يبدأ بـ https://'}; render(); return; }
+    S.cloud = {url, password: String(S.cloudDraft.password || '')};
+    saveCloud(S.cloud);
+    S.setup = null;
+    await refreshState();
+    S.msg = url
+      ? (S.health?.ok ? {kind: 'ok', text: `متصل بـ ${url}`} : {kind: 'err', text: `مش قادر أوصل لـ ${url}`})
+      : {kind: 'note', text: 'رجعت للسيرفر المحلي'};
+    render();
+    if (url && S.health?.ok) loadSetup();
+    return;
+  }
+  if (act === 'cloud-clear') {
+    S.cloud = {url: '', password: ''};
+    S.cloudDraft = {url: '', password: ''};
+    saveCloud(S.cloud);
+    S.setup = null; S.tasks = []; S.projects = []; S.health = null;
+    await refreshState();
+    S.msg = {kind: 'note', text: 'رجعت للسيرفر المحلي'};
+    render(); return;
+  }
+  if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
   if (act === 'add-scene') mutate(() => {
     const n = S.tl.scenes.length + 1;
     S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: `مشهد ${n}`});
@@ -410,6 +587,12 @@ document.addEventListener('click', async (e) => {
   if (act === 'dial') { S.scrub = Math.min(totalSec(), S.scrub + 1); const at = sceneAt(S.scrub); S.sel = at.i; render(); }
   if (act === 'new') { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: 'مشروع جديد فاضي'}; render(); }
   if (act === 'save') {
+    if (cloudOn()) {
+      const r = await saveProjectCloud();
+      if (r.ok) { S.problems = []; S.msg = {kind: 'ok', text: `اتحفظ على السحابة · ${r.id}`}; }
+      else { S.msg = {kind: 'err', text: r.text}; S.problems = r.problems || []; }
+      render(); return;
+    }
     S.tl.meta.title = S.tl.meta.title || 'مشروع';
     const {status, body} = await api('/api/projects', {id: S.projectId, name: S.tl.meta.title, timeline: S.tl});
     if (body.ok) { S.projectId = body.project.id; S.dirty = false; S.problems = body.warnings || []; S.msg = {kind: 'ok', text: `اتحفظ «${body.project.name}»`}; }
@@ -418,6 +601,26 @@ document.addEventListener('click', async (e) => {
   }
   if (act === 'export') {
     S.msg = {kind: 'note', text: 'بنتحقق من المشروع ونجهز المهمة…'}; S.problems = []; render();
+    if (cloudOn()) {
+      const saved = await saveProjectCloud();
+      if (!saved.ok) { S.msg = {kind: 'err', text: saved.text}; S.problems = saved.problems || []; render(); return; }
+      const {status, body} = await api(`/api/projects/${saved.id}/render`, {ratio: S.ratio});
+      if (body.ok) {
+        const run = body.run || {};
+        const dispatched = run.dispatch === 'dispatched';
+        S.activeTask = run.id;
+        S.msg = dispatched
+          ? {kind: 'ok', text: `التشغيل ${run.id} اتسجل واتبعت لـ GitHub Actions. تابع النتيجة من سجل المهام.`}
+          : {kind: 'err', text: `التشغيل ${run.id} اتسجل بس ماتبعتش للرندر: ${run.dispatch || 'سبب غير معروف'}. مش هنقول إن فيه فيديو بيترندر.`};
+        pollRun(run.id);
+      } else if (status === 401) {
+        S.msg = {kind: 'err', text: 'كلمة السر مرفوضة. راجعها في صفحة الإعداد.'};
+      } else {
+        S.msg = {kind: 'err', text: `التصدير مرفوض: ${body.error?.message || body.error || ''}`};
+        S.problems = body.problems || [];
+      }
+      render(); return;
+    }
     const save = await api('/api/projects', {id: S.projectId, name: S.tl.meta.title, timeline: S.tl});
     if (!save.body.ok) { S.msg = {kind: 'err', text: 'التصدير اتوقف: المشروع فيه أخطاء لازم تتصلح الأول.'}; S.problems = save.body.problems || []; render(); return; }
     S.projectId = save.body.project.id; S.dirty = false;
@@ -434,6 +637,38 @@ document.addEventListener('click', async (e) => {
     render();
   }
 });
+
+// Cloud saves go to D1 through the Worker: create once, then update in place.
+async function saveProjectCloud() {
+  S.tl.meta.title = S.tl.meta.title || 'مشروع';
+  if (S.projectId) {
+    const {status, body} = await api(`/api/projects/${S.projectId}`, {timeline: S.tl}, 'PUT');
+    if (body.ok) { S.dirty = false; return {ok: true, id: S.projectId}; }
+    return {ok: false, text: status === 401 ? 'كلمة السر مرفوضة.' : 'المشروع مرفوض، صلّح الحقول دي:', problems: body.problems || (body.error ? [body.error] : [])};
+  }
+  const {status, body} = await api('/api/projects', {name: S.tl.meta.title, timeline: S.tl});
+  if (body.ok) { S.projectId = body.project.id; S.dirty = false; return {ok: true, id: body.project.id}; }
+  return {ok: false, text: status === 401 ? 'كلمة السر مرفوضة.' : 'المشروع مرفوض، صلّح الحقول دي:', problems: body.problems || (body.error ? [body.error] : [])};
+}
+
+async function pollRun(id) {
+  for (let i = 0; i < 240; i++) {
+    await new Promise((r) => setTimeout(r, 4000));
+    const {body} = await api(`/api/runs/${id}`);
+    if (!body.ok) return;
+    await refreshState();
+    const t = S.tasks.find((x) => x.id === id) || runToTask(body.run);
+    if (['done', 'failed', 'stopped'].includes(t.state)) {
+      S.activeTask = null;
+      S.msg = t.state === 'done'
+        ? {kind: 'ok', text: 'الفيديو خلص على GitHub Actions. هتلاقيه في سجل المهام.'}
+        : {kind: 'err', text: `التشغيل فشل: ${t.error?.code || t.dispatch || 'من غير تفاصيل'}`};
+      render();
+      return;
+    }
+    render();
+  }
+}
 
 async function pollTask(id) {
   for (let i = 0; i < 240; i++) {
@@ -456,6 +691,8 @@ async function pollTask(id) {
 }
 
 document.addEventListener('input', (e) => {
+  const ck = e.target.dataset.cloud;
+  if (ck) { S.cloudDraft[ck] = e.target.value; return; }
   const f = e.target.dataset.field;
   const m = e.target.dataset.meta;
   if (e.target.dataset.input === 'scrub') { S.scrub = Number(e.target.value); const at = sceneAt(S.scrub); S.sel = at.i; render(); return; }

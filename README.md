@@ -60,3 +60,12 @@ every API call must send it in the `x-app-password` header; leave it unset and t
 It exists so a stranger who finds your URL cannot burn your GitHub Actions minutes.
 No shared data between deployments.
 Without a render-repo token the API says `not-dispatched` honestly and keeps the run queued.
+
+**Editor against your deployment:** the same editor (`npm run editor`) drives either back end.
+Open `#/setup`, paste your Worker URL (and the shared password if you set one) and the editor lists
+your projects, queues renders and shows run history from that deployment. The setup page reads
+`/api/setup` and marks each piece set or missing with what it unlocks; it never shows something as
+configured unless the deployment really has it. Clear the URL to go back to the local server. The URL
+and password live in that browser only.
+
+**Database choice:** this project uses Cloudflare D1. Another SQLite-style database such as Turso could work as a replacement, but that would be a code change and is not supported today.
