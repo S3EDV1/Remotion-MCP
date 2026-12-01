@@ -179,6 +179,8 @@ input[type=range]{inline-size:100%;accent-color:var(--tab);min-block-size:var(--
 .trow{display:flex;gap:var(--size-2);align-items:baseline;font-size:12px;flex-wrap:wrap}
 .tk{flex:none;min-inline-size:80px;font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:var(--steel)}
 .tv{flex:1;min-inline-size:0;color:var(--bone-2);line-height:1.7;unicode-bidi:plaintext}
+html[dir=rtl] .tv{text-align:right}
+html[dir=ltr] .tv{text-align:left}
 .tin{list-style:none;display:grid;gap:4px;margin:0;padding:0}
 .tin li{display:flex;align-items:center;gap:var(--size-2);flex-wrap:wrap;background:var(--ink);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;color:var(--bone)}
 .ttype{color:var(--steel);font-size:11px}

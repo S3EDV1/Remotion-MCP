@@ -147,3 +147,56 @@ test('projects: rename, duplicate, delete per row, and the empty state', {timeou
     srv.kill();
   }
 });
+
+// A6 gate fixes: name limit, viewer link revoked on delete, delete refused while a render is active.
+test('projects: 120-char name limit, viewer link revoked on delete, active render blocks delete', {timeout: 60000}, async () => {
+  const PORT2 = 4399;
+  const B2 = `http://127.0.0.1:${PORT2}`;
+  const dir = mkdtempSync(join(tmpdir(), 'rmcp-prj2-'));
+  const srv = spawn(process.execPath, ['editor/server.mjs'], {env: {...process.env, PORT: String(PORT2), AUTH_MODE: 'open', RMCP_DATA_DIR: dir}, stdio: 'ignore'});
+  const post = (p, b) => fetch(B2 + p, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(b || {})});
+  try {
+    for (let i = 0; i < 40; i++) { try { await fetch(`${B2}/api/state`); break; } catch { await sleep(250); } }
+    const ok120 = 'ا'.repeat(120);
+    const bad121 = 'ا'.repeat(121);
+    assert.equal((await post('/api/projects', {id: 'pn', name: ok120, timeline: tl('x')})).status, 200, '120 chars accepted on create');
+    const r121 = await post('/api/projects', {id: 'pm', name: bad121, timeline: tl('x')});
+    assert.equal(r121.status, 400);
+    assert.equal((await r121.json()).error.code, 'NAME_TOO_LONG');
+    assert.equal((await post('/api/projects/pn/rename', {name: ok120})).status, 200, '120 chars accepted on rename');
+    const rr = await post('/api/projects/pn/rename', {name: bad121});
+    assert.equal(rr.status, 400);
+    assert.equal((await rr.json()).error.code, 'NAME_TOO_LONG');
+    // duplicating a 120-char name stays inside the limit
+    const dup = await (await post('/api/projects/pn/duplicate')).json();
+    assert.ok(dup.ok && dup.project.name.length <= 120, `copy name is ${dup.project.name.length} chars`);
+
+    // viewer link is revoked when its project is deleted
+    assert.equal((await post('/api/projects', {id: 'pv', name: 'مع رابط', timeline: tl('x')})).status, 200);
+    assert.equal((await post('/api/viewer/link', {projectId: 'pv'})).status, 200);
+    const info = await (await fetch(`${B2}/api/projects/pv/delete-info`)).json();
+    assert.equal(info.viewerLink, true, 'delete-info says a viewer link exists');
+    const del = await (await fetch(`${B2}/api/projects/pv`, {method: 'DELETE'})).json();
+    assert.equal(del.ok, true);
+    assert.equal(del.revokedViewer, true);
+    assert.equal((await (await fetch(`${B2}/api/viewer`)).json()).viewer.state, 'revoked', 'the link is revoked');
+
+    // a queued render blocks the delete: refused with 409, project stays; after it ends, delete works
+    assert.equal((await post('/api/projects', {id: 'pr', name: 'عليه رندر', timeline: tl('x')})).status, 200);
+    process.env.RMCP_DATA_DIR = dir; // the store reads its folder when first imported
+    const {createTask, updateTask} = await import('../core/store.mjs');
+    const task = createTask({projectId: 'pr', projectName: 'عليه رندر', timeline: tl('x'), ratio: '16:9'});
+    assert.equal(task.state, 'queued');
+    assert.equal((await (await fetch(`${B2}/api/projects/pr/delete-info`)).json()).activeRenders, 1);
+    const blocked = await fetch(`${B2}/api/projects/pr`, {method: 'DELETE'});
+    assert.equal(blocked.status, 409, 'delete is refused while a render is queued');
+    assert.equal((await blocked.json()).error.code, 'PROJECT_HAS_ACTIVE_RENDER');
+    assert.equal((await fetch(`${B2}/api/projects/pr`)).status, 200, 'the project is still there');
+    updateTask(task.id, {state: 'running'});
+    assert.equal((await fetch(`${B2}/api/projects/pr`, {method: 'DELETE'})).status, 409, 'and while it runs');
+    updateTask(task.id, {state: 'done'});
+    assert.equal((await fetch(`${B2}/api/projects/pr`, {method: 'DELETE'})).status, 200, 'once the render has ended, delete works');
+  } finally {
+    srv.kill();
+  }
+});

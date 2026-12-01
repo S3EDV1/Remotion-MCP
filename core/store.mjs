@@ -97,9 +97,17 @@ export function deleteTask(id) {
 // ---- projects
 const projectFile = (id) => join(PROJECTS_DIR, `${id}.json`);
 
+// A project name is a label, not a document: one limit, enforced where it is written.
+export const MAX_NAME = 120;
+export class NameTooLong extends Error {
+  constructor() { super(`a project name is at most ${MAX_NAME} characters`); this.code = 'NAME_TOO_LONG'; }
+}
+
 export function saveProject({id, name, timeline}) {
   const pid = id || newId('p');
-  const record = {id: pid, name: name || timeline?.meta?.title || 'مشروع', updatedAt: new Date().toISOString(), timeline};
+  const finalName = name || timeline?.meta?.title || 'مشروع';
+  if (String(finalName).length > MAX_NAME) throw new NameTooLong();
+  const record = {id: pid, name: finalName, updatedAt: new Date().toISOString(), timeline};
   atomicWriteJson(projectFile(pid), record);
   return record;
 }
@@ -148,5 +156,5 @@ export function deleteProject(id) {
 export function duplicateProject(id, name) {
   const src = readProject(id);
   if (!src) return null;
-  return saveProject({name: name || `${src.name} (copy)`, timeline: structuredClone(src.timeline)});
+  return saveProject({name: name || `${String(src.name).slice(0, MAX_NAME - 7)} (copy)`, timeline: structuredClone(src.timeline)});
 }

@@ -8,13 +8,14 @@
 //
 // Read tools carry readOnlyHint, so a client does not ask for confirmation on every
 // read. Delete tools never do: they stay write tools, so the client asks first.
+import {removeProject} from './project-ops.mjs';
 import {existsSync, statSync, readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 import {validateTimeline, formatProblems, RATIOS} from './validate.mjs';
 import {
-  ROOT, listProjects, readProject, saveProject, deleteProject, duplicateProject,
+  ROOT, listProjects, readProject, saveProject as saveProjectRaw, duplicateProject as duplicateProjectRaw,
   createTask, readTask, listTasks, updateTask, workerInfo,
 } from './store.mjs';
 import {NODE_TYPES, NODE_STATUSES, nodeStatusSummary, nodeById, SCENE_NODE} from './nodes.mjs';
@@ -60,6 +61,9 @@ class ToolError extends Error {
   }
 }
 const fail = (code, message, extra) => { throw new ToolError(code, message, extra); };
+const nameGuard = (fn) => (...a) => { try { return fn(...a); } catch (e) { if (e?.code === 'NAME_TOO_LONG') fail('NAME_TOO_LONG', e.message); throw e; } };
+const saveProject = nameGuard(saveProjectRaw);
+const duplicateProject = nameGuard(duplicateProjectRaw);
 
 // ---- project helpers
 function project(projectId) {
@@ -240,8 +244,8 @@ tool({
   handler: async ({projectId}) => {
     const p = readProject(projectId);
     if (!p) fail('PROJECT_NOT_FOUND', `no project with id ${projectId}`);
-    deleteProject(projectId);
-    return {ok: true, deleted: projectId};
+    try { var r = removeProject(projectId); } catch (e) { if (e?.code === 'PROJECT_HAS_ACTIVE_RENDER') fail(e.code, e.message); throw e; }
+    return {ok: true, deleted: projectId, viewerLinkRevoked: r.revokedViewer};
   },
 });
 

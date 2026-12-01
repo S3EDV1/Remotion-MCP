@@ -13,8 +13,9 @@ import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {createHmac, timingSafeEqual, randomBytes} from 'node:crypto';
 import {validateTimeline, RATIOS} from '../core/validate.mjs';
+import {removeProject, deleteInfo} from '../core/project-ops.mjs';
 import {
-  ROOT, listProjects, readProject, saveProject, deleteProject, duplicateProject,
+  ROOT, MAX_NAME, listProjects, readProject, saveProject, duplicateProject,
   createTask, listTasks, readTask, workerInfo,
 } from '../core/store.mjs';
 import {handleRpc, toolCatalog, toolRegistry, PROTOCOL_VERSION, verifyDownload} from '../core/mcp.mjs';
@@ -295,7 +296,11 @@ const routes = {
     const body = await readBody(req);
     const res = validateTimeline(body.timeline);
     if (!res.ok) return [422, {ok: false, problems: res.problems}];
-    const record = saveProject({id: body.id, name: body.name, timeline: body.timeline});
+    let record;
+    try { record = saveProject({id: body.id, name: body.name, timeline: body.timeline}); } catch (e) {
+      if (e?.code === 'NAME_TOO_LONG') return [400, {ok: false, error: {code: 'NAME_TOO_LONG', message: e.message}}];
+      throw e;
+    }
     return [200, {ok: true, project: {id: record.id, name: record.name, updatedAt: record.updatedAt}, warnings: res.problems}];
   },
 
@@ -544,13 +549,26 @@ const server = createServer(async (req, res) => {
     // answers with the new state of the list so the page never guesses
     if ((m = path.match(/^\/api\/projects\/([\w-]+)$/)) && req.method === 'DELETE') {
       if (!readProject(m[1])) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
-      deleteProject(m[1]);
-      return send(res, 200, {ok: true, projects: listProjects()});
+      try {
+        const r = removeProject(m[1]);
+        return send(res, 200, {ok: true, revokedViewer: r.revokedViewer, projects: listProjects()});
+      } catch (e) {
+        if (e?.code === 'PROJECT_HAS_ACTIVE_RENDER') return send(res, 409, {ok: false, error: {code: e.code, message: e.message}});
+        throw e;
+      }
+    }
+    if ((m = path.match(/^\/api\/projects\/([\w-]+)\/delete-info$/)) && req.method === 'GET') {
+      if (!readProject(m[1])) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
+      return send(res, 200, {ok: true, ...deleteInfo(m[1])});
     }
     if ((m = path.match(/^\/api\/projects\/([\w-]+)\/duplicate$/)) && req.method === 'POST') {
       const src = readProject(m[1]);
       if (!src) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
-      const copy = duplicateProject(m[1]);
+      let copy;
+      try { copy = duplicateProject(m[1]); } catch (e) {
+        if (e?.code === 'NAME_TOO_LONG') return send(res, 400, {ok: false, error: {code: 'NAME_TOO_LONG', message: e.message}});
+        throw e;
+      }
       return send(res, 200, {ok: true, project: {id: copy.id, name: copy.name, updatedAt: copy.updatedAt}, projects: listProjects()});
     }
     if ((m = path.match(/^\/api\/projects\/([\w-]+)\/rename$/)) && req.method === 'POST') {
@@ -559,6 +577,7 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
       const name = String(body.name || '').trim();
       if (!name) return send(res, 400, {ok: false, error: {code: 'NAME_REQUIRED', message: 'a project needs a name'}});
+      if (name.length > MAX_NAME) return send(res, 400, {ok: false, error: {code: 'NAME_TOO_LONG', message: `a project name is at most ${MAX_NAME} characters`}});
       const saved = saveProject({id: src.id, name, timeline: src.timeline});
       return send(res, 200, {ok: true, project: {id: saved.id, name: saved.name, updatedAt: saved.updatedAt}, projects: listProjects()});
     }

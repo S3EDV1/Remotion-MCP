@@ -838,8 +838,11 @@ document.addEventListener('click', async (e) => {
       return;
     }
     if (pAct.dataset.pact === 'del' && p) {
+      // ask the server what the delete would touch before the dialog opens
+      const info = (await api(`/api/projects/${id}/delete-info`))?.body || {};
+      if (info.activeRenders) { S.msg = {kind: 'err', text: L('prj.del.busy')}; render(); return; }
       askConfirm({
-        title: L('prj.del.t'), body: L('prj.del.b', {name: p.name}), ok: L('prj.del.ok'), danger: true,
+        title: L('prj.del.t'), body: L('prj.del.b', {name: p.name}) + (info.viewerLink ? ' ' + L('prj.del.viewer') : ''), ok: L('prj.del.ok'), danger: true,
         run: async () => {
           const {body} = await api(`/api/projects/${id}`, {}, 'DELETE');
           if (body?.ok) { S.msg = {kind: 'note', text: L('m.deleted', {name: p.name})}; await refreshState(); }
