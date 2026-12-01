@@ -157,6 +157,7 @@ body.mob #toast{bottom:140px}
 #mcpsheet .cfg{display:block;width:100%;margin:0;border:0;resize:none;direction:ltr;text-align:left;font:400 11px/1.7 var(--mono);color:var(--bone);background:var(--ink);padding:10px 12px;border-radius:8px;box-shadow:inset 0 0 0 1px rgba(110,115,112,.3);white-space:pre-wrap;word-break:break-all;overflow-y:auto;overflow-x:hidden;max-height:none;user-select:text}
 #mcpdone{color:var(--lamp);font:600 11px var(--ui);letter-spacing:0;line-height:1.6}
 #mcpdone.warn{color:var(--lit)}
+.node .tbadge{font-size:9px;color:var(--steel);border:1px solid rgba(110,115,112,.42);border-radius:4px;padding:0 4px;flex:none;white-space:nowrap}
 #insp .note{font:600 11px/1.7 var(--ui);color:var(--steel);letter-spacing:0;overflow-wrap:anywhere}
 #mcpsheet .cfg::-webkit-scrollbar{width:6px}
 #mcpsheet .cfg::-webkit-scrollbar-thumb{background:rgba(110,115,112,.45);border-radius:3px}
@@ -197,7 +198,7 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <div id="top" class="ui">
 <div class="brand">مونتاج<small>NODE&nbsp;CANVAS</small></div>
 <button id="mcplamp" title="حالة اتصال الوكيل" aria-label="حالة الاتصال"></button>
-<div class="proj">فيلم قصير · مسودة</div>
+<div class="proj" id="projline">—</div>
 <div class="sp"></div>
 <div class="seg" id="stseg"><button data-s="fit" class="on">ملاءمة</button><button data-s="edit">تحرير</button><button data-s="render">رندر</button><button data-s="agent">وكيل</button></div>
 <div class="seg" id="laneseg"><button data-l="h" class="on">أفقي</button><button data-l="v">رأسي</button></div>
@@ -205,6 +206,7 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <div id="meter">JS 0.00 ms</div>
 <button id="mcpbtn" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
 <button id="phone" title="معاينة الهاتف">هاتف</button>
+<button id="savebtn" title="حفظ المشروع">حفظ</button>
 <button id="go">ولّد</button>
 </div>
 <div id="toast" class="ui"></div>
@@ -233,6 +235,7 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <div class="ih"><b id="ititle">عنوان</b><span class="chip" id="ichip">S01</span></div>
 <div class="st" id="ist">IDLE</div>
 <div class="fld"><label id="ilbl">النص</label><input type="text" id="itext" value=""></div>
+<div class="fld" id="fstype" style="display:none"><label>نوع المشهد</label><div class="kv" id="istype">—</div></div>
 <div class="fld" id="fsrc" style="display:none"><label>المصدر</label><div class="seg2" id="srcseg"><button data-v="upload" class="on">رفع ملف</button><button data-v="tts">توليد · Piper</button></div></div>
 <div class="fld" id="fvoice" style="display:none"><label>الصوت</label><div class="kv" id="ivoice">العربية (فصحى) · <span class="mono">clartts-medium</span></div></div>
 <div class="fld" id="flic" style="display:none"><label>الترخيص</label><div class="kv" id="ilic">CC BY 4.0 · الإسناد مطلوب</div></div>
@@ -246,20 +249,15 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <div id="mon" class="ui"><button class="pin on" id="pin">●</button>
 <div class="mf"><div class="scan"></div><div class="mt" id="mtitle">معاينة المشروع</div><div class="num" id="mnum">FRAME 00</div><div class="tc">00:00:00</div></div></div>
 <div id="hud" class="ui"><div class="zr"><button id="zo" title="تصغير">−</button><button id="zfit" title="ملاءمة">□</button><button id="zi" title="تكبير">+</button><span id="zoom">90%</span></div><canvas id="mini" width="120" height="80"></canvas></div>
-<div id="strip" class="ui">
-<div class="fr on"><b>01</b><small>عنوان</small></div>
-<div class="fr"><b>02</b><small>نص</small></div>
-<div class="fr"><b>03</b><small>صورة</small></div>
-<div class="fr"><b>04</b><small>صوت</small></div>
-<div class="fr"><b>05</b><small>موسيقى</small></div>
-<div class="fr"><b>06</b><small>لوجو</small></div>
-<div class="fr"><b>07</b><small>تصدير</small></div>
-<div class="fr"><b>08</b><small>نهاية</small></div>
+<div id="strip" class="ui"></div>
 </div>
 <div id="pill" class="ui"><i>01</i>/07</div>
 <div id="edge"></div>
 </div>
-<script>(()=>{
+<script type="module">import {STRINGS} from '/i18n.js';
+const LANG=(()=>{try{return localStorage.getItem('montaj.lang')||'ar'}catch(_){return 'ar'}})();
+const T=(k,f)=>(STRINGS[LANG]&&STRINGS[LANG][k])||(STRINGS.ar&&STRINGS.ar[k])||f||k;
+(()=>{
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],B=document.body,Q=new URLSearchParams(location.search);
 const stage=$('#stage'),cv=$('#gl');
 window.__nodim=Q.has('nodim');if(window.__nodim){const sc=document.getElementById('scrim');if(sc)sc.style.display='none'}
@@ -338,15 +336,12 @@ addEventListener('resize',()=>{size();syncMob();applyView()});
 // ================= graph
 const NS='http://www.w3.org/2000/svg';
 const TY={title:{ic:'T',label:'عنوان'},text:{ic:'¶',label:'نص'},image:{ic:'▣',label:'صورة'},voice:{ic:'≈',label:'تعليق صوتي'},music:{ic:'♪',label:'موسيقى'},logo:{ic:'◆',label:'لوجو'},export:{ic:'⤓',label:'تصدير'}};
-const NODES=[
-{id:1,chip:'S01',type:'title',title:'عنوان',txt:'العنوان الرئيسي',dur:3},
-{id:2,chip:'S02',type:'text',title:'نص',txt:'جملة الفيديو هنا',dur:4},
-{id:3,chip:'S03',type:'image',title:'صورة',txt:'صورة الخلفية',dur:3},
-{id:4,chip:'S04',type:'voice',title:'تعليق صوتي',txt:'تعليق عربي هادئ',dur:6,src:'upload',voice:'العربية (فصحى)',model:'clartts',lic:'CC BY 4.0'},
-{id:5,chip:'S05',type:'music',title:'موسيقى',txt:'موسيقى خلفية',dur:6},
-{id:6,chip:'S06',type:'logo',title:'لوجو',txt:'شعار القناة',dur:2},
-{id:7,chip:'S07',type:'export',title:'تصدير',txt:'MP4 · 1080×1920',dur:0}];
-let EDGES=[[1,2],[2,3],[3,4],[4,5],[5,6],[6,7]];
+// The project file is the source of truth: nodes are a view of its scene list.
+const SCENE_NODE={title:'title',text:'text',bullets:'text',outro:'text'};
+const NODES=[];
+let EDGES=[];
+let TL=null,PID=null;
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let lane='h',zoom=.9,panX=0,panY=0,sel=1,state='fit',running=false,runToken=0,spaceDown=false,inspOpen=false,sheetSnap=0,miniDrag=false;
 const layer=$('#layer'),inner=$('#inner'),wires=$('#wires'),bead=$('#bead'),picker=$('#picker');
 const byId=id=>NODES.find(n=>n.id===id);
@@ -354,10 +349,10 @@ const mobile=()=>B.classList.contains('mob');
 function bodyHTML(n){const t=n.type;
 if(t==='image'||t==='logo')return '<div class="thumb"></div>';
 if(t==='voice'||t==='music'){let h='';for(let i=0;i<16;i++){const v=18+Math.round(Math.abs(Math.sin(i*1.7+n.id))*72);h+='<i style="height:'+v+'%"></i>'}return '<div class="wave">'+h+'</div>'+(t==='voice'&&n.src==='tts'?'<span class="vsrc">PIPER</span>':'')}
-if(t==='export')return '<div class="frame16">MP4 · 1080×1920</div>';
+if(t==='export')return '<div class="frame16">'+esc(n.txt||'')+'</div>';
 return '<div class="txt">'+n.txt+'</div>'}
 function mkel(n){const d=document.createElement('div');d.className='node';d.dataset.id=n.id;d.dataset.type=n.type;
-d.innerHTML='<div class="nh"><span class="ic">'+TY[n.type].ic+'</span><span class="chip">'+n.chip+'</span><b>'+n.title+'</b><i class="lamp"></i></div>'+
+d.innerHTML='<div class="nh"><span class="ic">'+TY[n.type].ic+'</span><span class="chip">'+n.chip+'</span><b>'+n.title+'</b>'+(n.sceneType?'<span class="tbadge">'+esc(T('stype.'+n.sceneType,n.sceneType))+'</span>':'')+'<i class="lamp"></i></div>'+
 '<div class="nb">'+bodyHTML(n)+'</div>'+
 '<div class="nf"><span class="dur">'+(n.dur?n.dur+' ث':'—')+'</span><div class="pb"><i></i></div></div>'+
 '<span class="port in"></span><span class="port out"></span>';
@@ -412,6 +407,7 @@ function updateInsp(){const n=byId(sel);if(!n)return;
 $('#ichip').textContent=n.chip;$('#ititle').textContent=n.title;$('#ist').textContent=(n.el.dataset.st||'idle').toUpperCase();
 $('#itext').value=n.txt;$('#irange').value=n.dur||1;$('#idur').textContent=n.dur||1;
 $('#iprev').innerHTML=bodyHTML(n);
+const stEl=$('#istype');if(stEl){$('#fstype').style.display=n.sceneType?'':'none';stEl.textContent=n.sceneType?T('stype.'+n.sceneType,n.sceneType):'—'}
 const isV=n.type==='voice';
 ['#fsrc','#fvoice','#flic','#ieng','#itest'].forEach(q=>{const e=$(q);if(e)e.style.display=isV?'':'none'});
 $('#ilbl').textContent=isV?(n.src==='tts'?'السكريبت':'الملف'):'النص';
@@ -649,6 +645,65 @@ setState(Q.get('state')||'fit');
 if(Q.get('lane')==='v')setLane('v');
 if(Q.has('phone')){B.classList.add('phone');syncMob();center(.9)}
 if(Q.get('sel')){select(+Q.get('sel'),true)}
+
+// ================= project wiring (project file is the source of truth)
+function clearGraph(){NODES.forEach(n=>{if(n.el&&n.el.parentNode)n.el.parentNode.removeChild(n.el)});NODES.length=0;EDGES.length=0}
+function buildFromTimeline(tl){
+  clearGraph();TL=tl;
+  const scenes=(tl&&tl.scenes)||[];
+  scenes.forEach((sc,i)=>{NODES.push({id:i+1,chip:'S'+String(i+1).padStart(2,'0'),type:SCENE_NODE[sc.type]||'text',sceneType:sc.type,sceneId:sc.id,
+    title:T('stype.'+sc.type,sc.type),txt:sc.text||(sc.items||[]).join(' · ')||'',dur:Number(sc.durationSec)||0,x:0,y:0})});
+  const ratio=(tl&&tl.meta&&tl.meta.ratio)||window.__lastRatio||'9:16',fps=(tl&&tl.meta&&tl.meta.fps)||30;
+  const n=NODES.length+1;
+  NODES.push({id:n,chip:'S'+String(n).padStart(2,'0'),type:'export',sceneType:null,sceneId:null,title:T('stype.export','تصدير'),txt:ratio+' · '+fps+' fps',dur:0,x:0,y:0});
+  for(let i=1;i<NODES.length;i++)EDGES.push([i,i+1]);
+  NODES.forEach(nd=>{nd.el=mkel(nd);inner.appendChild(nd.el)});
+  mkWires();
+  const lay=tl&&tl.layout&&tl.layout.nodes;
+  const positioned=lay&&NODES.every(nd=>{const k=nd.sceneId||'export';return lay[k]&&isFinite(lay[k].x)&&isFinite(lay[k].y)});
+  if(positioned){NODES.forEach(nd=>{const k=nd.sceneId||'export';nd.x=+lay[k].x;nd.y=+lay[k].y;place(nd)});updateWires();drawMini()}
+  else layout();
+  const strip=$('#strip');if(strip){strip.innerHTML=NODES.map((nd,i)=>'<div class="fr'+(i===0?' on':'')+'" data-id="'+nd.id+'"><b>'+String(i+1).padStart(2,'0')+'</b><small>'+esc(nd.title)+'</small></div>').join('');}
+  sel=NODES.length?1:0;updatePill();updateInsp();drawMini();
+  return NODES.length;
+}
+function timelineFromNodes(){
+  if(!TL)return null;
+  const scenes=NODES.filter(n=>n.sceneType).map(n=>{
+    const old=(TL.scenes||[]).find(s=>s.id===n.sceneId)||{};
+    return Object.assign({},old,{id:n.sceneId,type:n.sceneType,durationSec:n.dur,text:n.txt});
+  });
+  return Object.assign({},TL,{scenes});
+}
+async function boot(){
+  try{
+    const st=await (await fetch('/api/state')).json();
+    const list=(st&&st.projects)||[];
+    const want=Q.get('project');
+    const pid=want||(list[0]&&list[0].id);
+    if(!pid){$('#projline').textContent=T('canvas.no_project','لا مشروع');return}
+    const pr=await (await fetch('/api/projects/'+encodeURIComponent(pid))).json();
+    const proj=pr&&pr.project;
+    if(!proj){$('#projline').textContent=T('canvas.no_project','لا مشروع');return}
+    PID=proj.id||pid;
+    const lastTask=(st.tasks||[]).find(t=>t.projectName===(proj.name||'')&&t.ratio);
+    if(lastTask)window.__lastRatio=lastTask.ratio;
+    const count=buildFromTimeline(proj.timeline);
+    $('#projline').textContent=(proj.name||(proj.timeline&&proj.timeline.meta&&proj.timeline.meta.title)||PID)+' · '+count+' '+(LANG==='en'?'nodes':'عقدة');
+    fit();if(Q.get('state')==='edit')select(1,true);
+    window.__boot={ok:true,project:PID,nodes:count};
+  }catch(e){console.warn('boot',e);window.__boot={ok:false,error:String((e&&e.message)||e)}}
+}
+$('#savebtn').onclick=async()=>{
+  const tl=timelineFromNodes();if(!tl||!PID)return;
+  try{
+    const r=await fetch('/api/projects',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:PID,name:(tl.meta&&tl.meta.title)||PID,timeline:tl})});
+    const j=await r.json();
+    showToast(r.ok&&j.ok?'تم الحفظ':'فشل الحفظ: '+((j&&j.error&&j.error.code)||r.status));
+    window.__save={ok:!!(r.ok&&j.ok),status:r.status,problems:j.problems||[]};
+  }catch(e){showToast('فشل الحفظ');window.__save={ok:false,error:String((e&&e.message)||e)}}
+};
+boot();
 window.__app={get zoom(){return zoom},get pan(){return[panX,panY]},get sel(){return sel},get nodes(){return NODES.length},get lane(){return lane},get mode(){return mode},
 get state(){return state},get running(){return running},get edges(){return EDGES.map(e=>[e[0],e[1]])},select,setState,setLane,setMotion,fit,center,run,runNode,errorDemo,zoomAt,openPicker,
 get monPinned(){return $('#pin').classList.contains('on')},get mon(){const r=mon.getBoundingClientRect();return[r.x,r.y,r.width,r.height]},
