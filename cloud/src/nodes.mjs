@@ -32,6 +32,7 @@ export const NODES = [
     outputs: [{name: 'scene', type: 'scene'}],
     config: {...TEXT_STYLE, kicker: {type: 'string', default: ''}},
     run: {type: 'title', durationSec: 3},
+    tested: false,
   },
   {
     id: 'scene.text',
@@ -41,6 +42,7 @@ export const NODES = [
     outputs: [{name: 'scene', type: 'scene'}],
     config: {...TEXT_STYLE, durationSec: {type: 'number', default: 4, min: 0.5, max: 60}},
     run: {type: 'text', durationSec: 4},
+    tested: false,
   },
   {
     id: 'scene.outro',
@@ -50,6 +52,7 @@ export const NODES = [
     outputs: [{name: 'scene', type: 'scene'}],
     config: TEXT_STYLE,
     run: {type: 'outro', durationSec: 3},
+    tested: false,
   },
   {
     id: 'image.still',
@@ -59,6 +62,7 @@ export const NODES = [
     outputs: [{name: 'image', type: 'asset'}],
     config: {fit: {type: 'enum', values: ['cover', 'contain'], default: 'cover'}},
     run: {type: 'image', durationSec: 3},
+    tested: false,
   },
   {
     id: 'audio.track',
@@ -68,12 +72,14 @@ export const NODES = [
     outputs: [{name: 'audio', type: 'asset'}],
     config: {volume: {type: 'number', default: 1, min: 0, max: 2}},
     run: {type: 'audio'},
+    tested: false,
   },
 ];
 
 // The 15 V1 pipeline nodes (flat kebab-case ids). `implementedBy` names the shipped
-// node ids that back a pipeline node today; a node with none is planned, not shipped.
-const P = (id, purpose, implementedBy = []) => ({id, purpose, implementedBy, status: implementedBy.length ? 'shipped' : 'planned'});
+// node ids that back a pipeline node today. 'registered' means a node definition exists,
+// NOT that it has a render test: every node carries tested:false until it gets one.
+const P = (id, purpose, implementedBy = []) => ({id, purpose, implementedBy, status: implementedBy.length ? 'registered' : 'planned'});
 export const PIPELINE = [
   P('topic-input', 'Take a one-line topic that starts a video.'),
   P('script-input', 'Take or paste the full script text.'),
@@ -97,5 +103,6 @@ export const registry = () => ({
   contract: NODE_CONTRACT,
   v1Target: 15,
   shipped: NODES.length,
+  tested: NODES.filter((n) => n.tested).length,
   nodes: NODES,
 });

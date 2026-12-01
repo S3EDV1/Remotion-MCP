@@ -429,5 +429,7 @@ test('node registry lists the 15 flat pipeline ids and counts only tested nodes 
   assert.ok(n.pipeline.every((p) => /^[a-z]+(-[a-z]+)*$/.test(p.id) && p.purpose));
   assert.equal(n.shipped, 5);
   assert.deepEqual(n.nodes.map((x) => x.id), ['scene.title', 'scene.text', 'scene.outro', 'image.still', 'audio.track']);
-  assert.equal(n.pipeline.filter((p) => p.status === 'shipped').length >= 1, true);
+  assert.equal(n.pipeline.filter((p) => p.status === 'registered').length >= 1, true);
+  assert.equal(n.tested, 0);
+  assert.ok(n.nodes.every((x) => x.tested === false));
 });

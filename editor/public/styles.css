@@ -264,7 +264,7 @@ body::after { /* vignette */
   display: block; font-size: 11.5px; color: var(--bone-dim); font-weight: 700; margin-bottom: 4px;
   text-shadow: 0 1px 0 rgba(0,0,0,.8);
 }
-.field input[type=text], .field input[type=number], .field textarea, .field select {
+.field input[type=text], .field input[type=password], .field input[type=number], .field textarea, .field select {
   width: 100%; background: linear-gradient(180deg, #0a0c0b, #0e100f); color: var(--bone);
   border: 1px solid #000; border-radius: 3px;
   padding: 7px 10px; font-family: var(--font); font-size: 14px;
@@ -706,7 +706,7 @@ body::after { /* vignette */
 .badge.opt { background: #24271f; color: var(--bone-dim); }
 .badge.dispatched { background: linear-gradient(180deg, #3f4f6b, #2b3750); color: #cfdcef; }
 /* mixed Arabic + Latin lines: keep the base direction RTL so they sit at the start */
-.card .s, .set-item .s { direction: rtl; unicode-bidi: isolate; text-align: right; }
+.card .s, .set-item .s { unicode-bidi: isolate; text-align: start; }
 
 /* ---------- language switch ---------- */
 .langseg { display: flex; gap: 6px; }

@@ -3,6 +3,7 @@
 // is on disk, and never queues a render it cannot run.
 
 import {LANGS, t, setLang, initialLang, lang} from './i18n.js';
+setLang(initialLang());
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -32,7 +33,7 @@ const fmtWhen = (iso) => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace('T', ' ');
   try {
-    return d.toLocaleString('ar-EG', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+    return d.toLocaleString(lang() === 'ar' ? 'ar-EG' : 'en-GB', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
   } catch { return d.toISOString().slice(0, 16).replace('T', ' '); }
 };
 
@@ -51,8 +52,9 @@ const api = async (path, opts, method = 'POST') => {
 };
 
 const RATIOS = ['9x16', '16x9', '1x1', '4x5'];
-const RATIO_LABEL = {'9x16': 'طولي 9:16', '16x9': 'عرضي 16:9', '1x1': 'مربع 1:1', '4x5': '٤:٥'};
-const SCENE_TYPES = {title: 'عنوان', text: 'نص', bullets: 'نقاط', outro: 'خاتمة'};
+const L = (k, v) => t(k, v);
+const RATIO_LABEL = new Proxy({}, {get: (_, k) => (typeof k === 'string' ? L('ratio.' + k) : undefined)});
+const SCENE_TYPES = new Proxy({}, {get: (_, k) => (typeof k === 'string' ? L('stype.' + k) : undefined), ownKeys: () => ['title', 'text', 'bullets', 'outro'], getOwnPropertyDescriptor: () => ({enumerable: true, configurable: true})});
 const RATIO_KEY = {'9x16': '9:16', '16x9': '16:9', '1x1': '1:1', '4x5': '4:5'};
 // Node accents: every scene type gets one color, the way an automation canvas
 // colors its block types. Same red/steel/bone palette as the rest of the bench.
@@ -61,12 +63,12 @@ const SCENE_GLYPH = {title: 'T', text: '≡', bullets: '•', outro: '■'};
 
 function blankTimeline() {
   return {
-    meta: {title: 'مشروع جديد', lang: 'ar', dir: 'rtl', fps: 30},
+    meta: {title: L('new.title'), lang: lang(), dir: lang() === 'ar' ? 'rtl' : 'ltr', fps: 30},
     theme: {bg1: '#191b1a', bg2: '#2a2d29', accent: '#e05a4b', text: '#d8cbb4', muted: '#a89e8c'},
     scenes: [
-      {id: 's1', type: 'title', durationSec: 3, kicker: '', text: 'العنوان الرئيسي'},
-      {id: 's2', type: 'text', durationSec: 4, kicker: '', text: 'جملة الفيديو هنا'},
-      {id: 's3', type: 'outro', durationSec: 3, kicker: '', text: 'الخاتمة'},
+      {id: 's1', type: 'title', durationSec: 3, kicker: '', text: L('new.s1')},
+      {id: 's2', type: 'text', durationSec: 4, kicker: '', text: L('new.s2')},
+      {id: 's3', type: 'outro', durationSec: 3, kicker: '', text: L('new.s3')},
     ],
   };
 }
@@ -74,7 +76,7 @@ function blankTimeline() {
 const S = {
   route: location.hash.replace('#', '') || '/editor',
   projectId: null,
-  projectName: 'مشروع جديد',
+  projectName: L('new.title'),
   tl: blankTimeline(),
   sel: 0,
   scrub: 0,
@@ -131,7 +133,7 @@ async function loadSetup() {
   S.setupLoading = true;
   const {status, body} = await api('/api/setup');
   S.setupLoading = false;
-  S.setup = body.ok ? body : {error: status === 401 ? 'كلمة السر مطلوبة أو غلط' : (body.error || 'مقدرناش نقرأ حالة الإعداد')};
+  S.setup = body.ok ? body : {error: status === 401 ? L('err.pw') : (body.error || L('err.setup'))};
   render();
 }
 setInterval(async () => {
@@ -172,7 +174,7 @@ function consoleBar() {
       <a href="#/settings" class="${on('/settings') || on('/setup')}">${t('nav.settings')}</a>
     </nav>
     <div class="spacer"></div>
-    <div class="pipeline" title="حالة خط الإنتاج">
+    <div class="pipeline" title="${L('pipe.title')}">
       ${[['FEED', S.tl.scenes.length > 0, false], ['GATE', true, false], ['ENCODE', busy, busy], ['TAKEUP', S.tasks.some((t) => t.state === 'done'), false]]
         .map(([n, on, hot], i) => `${i ? '<span class="pconn"></span>' : ''}<span class="stn ${on ? 'on' : ''} ${hot ? 'busy' : ''}"><i></i>${n}</span>`).join('')}
     </div>
@@ -213,7 +215,7 @@ function strip() {
         <span class="fno">${String(i + 1).padStart(2, '0')}</span>
         <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
         <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
-        <span class="fd">${sc.durationSec || 0}ث · ${SCENE_TYPES[sc.type] || sc.type}</span>
+        <span class="fd">${sc.durationSec || 0}${L('unit.sec')} · ${SCENE_TYPES[sc.type] || sc.type}</span>
         <span class="fcode">35MM ▸ SC ${String(i + 1).padStart(2, '0')}</span>
       </div>
       ${holeRow(132)}
@@ -225,18 +227,18 @@ function strip() {
       ${cells}
       <div class="cell-wrap">
         ${holeRow(60)}
-        <button class="frame-add" data-act="add-scene" title="أضف مشهد">+</button>
+        <button class="frame-add" data-act="add-scene" title="${L('add.scene')}">+</button>
         ${holeRow(60)}
       </div>
       ${reel('takeup')}
     </div>
     <div class="counters">
-      <span class="cnt">المشاهد <span class="odo">${String(S.tl.scenes.length).padStart(2, '0')}</span></span>
-      <span class="cnt">المدة <span class="odo">${fmt(totalSec())}</span></span>
-      <span class="cnt">الإطارات <span class="odo">${String(frames()).padStart(4, '0')}</span></span>
-      <span class="cnt">المعاينة <span class="odo wide">${RATIO_LABEL[S.ratio]}</span></span>
+      <span class="cnt">${L('cnt.scenes')} <span class="odo">${String(S.tl.scenes.length).padStart(2, '0')}</span></span>
+      <span class="cnt">${L('cnt.dur')} <span class="odo">${fmt(totalSec())}</span></span>
+      <span class="cnt">${L('cnt.frames')} <span class="odo">${String(frames()).padStart(4, '0')}</span></span>
+      <span class="cnt">${L('cnt.preview')} <span class="odo wide">${RATIO_LABEL[S.ratio]}</span></span>
       <span class="cnt latin">FT ${Math.round(totalSec() * 1.5)}+${Math.round((totalSec() % 1) * 24)}FR</span>
-      ${S.dirty ? '<span class="cnt dirty">● تعديلات غير محفوظة</span>' : ''}
+      ${S.dirty ? `<span class="cnt dirty">${L('cnt.dirty')}</span>` : ''}
     </div>
   </div>`;
 }
@@ -254,12 +256,12 @@ function gate() {
     ${sc.type === 'bullets'
       ? (sc.items || []).map((it) => `<div class="pv-item" style="font-size:${bodySize - 2}px;color:${th.text};border-color:${th.accent}">${esc(it)}</div>`).join('')
       : `<div class="pv-text" style="font-size:${mainSize}px;color:${th.text}">${esc(sc.textByRatio?.[RATIO_KEY[S.ratio]] || sc.text || '')}</div>`}
-  ` : '<div class="pv-text">مفيش مشاهد</div>';
+  ` : `<div class="pv-text">${L('pv.empty')}</div>`;
   const fr = Math.round((S.scrub % 1) * (S.tl.meta.fps || 30));
   const led = `00:0${Math.floor(S.scrub / 60)}:${String(Math.floor(S.scrub % 60)).padStart(2, '0')}:${String(fr).padStart(2, '0')}`;
   return `
   <div class="gate">
-    <div class="gate-head"><span class="dot"></span><span class="nodechip">NODE · SC ${String(S.sel + 1).padStart(2, '0')}</span>بوابة الفحص · معاينة تقريبية — الشكل النهائي بيتحدد في الرندر<span class="ledtc">${led}</span></div>
+    <div class="gate-head"><span class="dot"></span><span class="nodechip">NODE · SC ${String(S.sel + 1).padStart(2, '0')}</span>${L('gate.head')}<span class="ledtc">${led}</span></div>
     <div class="gate-view">
       <div class="screen-mount">
         <svg class="reg-marks" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -273,12 +275,12 @@ function gate() {
           <div class="scanlines" aria-hidden="true"></div>
           <div class="grain" aria-hidden="true"></div>
           ${body}
-          <span class="approx">معاينة تقريبية</span>
+          <span class="approx">${L('pv.approx')}</span>
         </div>
       </div>
     </div>
     <div class="transport">
-      <svg class="dial" data-act="dial" title="قدّم ثانية" viewBox="0 0 60 60" role="button">
+      <svg class="dial" data-act="dial" title="${L('dial.title')}" viewBox="0 0 60 60" role="button">
         <circle cx="30" cy="30" r="27" class="dial-body"/>
         <circle cx="30" cy="30" r="21" class="dial-ring"/>
         ${Array.from({length: 12}, (_, i) => {
@@ -306,11 +308,11 @@ function bench() {
 
   const projectPanel = `
     <div class="plate">
-      <h3>المشروع</h3>
-      <div class="field"><label>الاسم</label><input type="text" value="${esc(S.tl.meta.title)}" data-meta="title" maxlength="120"></div>
+      <h3>${L('proj.h')}</h3>
+      <div class="field"><label>${L('f.name')}</label><input type="text" value="${esc(S.tl.meta.title)}" data-meta="title" maxlength="120"></div>
       <div class="row">
-        <div class="field"><label>إطارات/ثانية</label><input type="number" min="1" max="60" step="1" value="${S.tl.meta.fps}" data-meta="fps"></div>
-        <div class="field"><label>الاتجاه</label><select data-meta="dir"><option value="rtl" ${S.tl.meta.dir !== 'ltr' ? 'selected' : ''}>يمين لشمال</option><option value="ltr" ${S.tl.meta.dir === 'ltr' ? 'selected' : ''}>شمال ليمين</option></select></div>
+        <div class="field"><label>${L('f.fps')}</label><input type="number" min="1" max="60" step="1" value="${S.tl.meta.fps}" data-meta="fps"></div>
+        <div class="field"><label>${L('f.dir')}</label><select data-meta="dir"><option value="rtl" ${S.tl.meta.dir !== 'ltr' ? 'selected' : ''}>${L('dir.rtl')}</option><option value="ltr" ${S.tl.meta.dir === 'ltr' ? 'selected' : ''}>${L('dir.ltr')}</option></select></div>
       </div>
       <div class="row">
         <button class="btn ghost small" data-act="save">${t('btn.save')}</button>
@@ -320,43 +322,43 @@ function bench() {
 
   const scenePanel = sc ? `
     <div class="plate">
-      <h3>المشهد ${String(S.sel + 1).padStart(2, '0')} <span class="nodeid">NODE · S${String(S.sel + 1).padStart(2, '0')}</span></h3>
-      <div class="field"><label>النوع</label>
+      <h3>${L('scene.h')} ${String(S.sel + 1).padStart(2, '0')} <span class="nodeid">NODE · S${String(S.sel + 1).padStart(2, '0')}</span></h3>
+      <div class="field"><label>${L('f.type')}</label>
         <select data-field="type">${Object.entries(SCENE_TYPES).map(([k, v]) => `<option value="${k}" ${sc.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
       </div>
       <div class="row">
-        <div class="field"><label>المدة بالثواني</label><input type="number" min="0.5" max="60" step="0.5" value="${sc.durationSec}" data-field="durationSec"></div>
-        <div class="field"><label>السطر الصغير (كيكر)</label><input type="text" value="${esc(sc.kicker || '')}" data-field="kicker" maxlength="40"></div>
+        <div class="field"><label>${L('f.dur')}</label><input type="number" min="0.5" max="60" step="0.5" value="${sc.durationSec}" data-field="durationSec"></div>
+        <div class="field"><label>${L('f.kicker')}</label><input type="text" value="${esc(sc.kicker || '')}" data-field="kicker" maxlength="40"></div>
       </div>
       ${sc.type === 'bullets'
-        ? `<div class="field"><label>النقاط (سطر لكل نقطة، حد أقصى ٥)</label><textarea data-field="items">${esc((sc.items || []).join('\n'))}</textarea></div>`
-        : `<div class="field"><label>النص</label><textarea data-field="text">${esc(sc.text || '')}</textarea></div>
-           <div class="field"><label>نص مخصص لمقاس ${RATIO_LABEL[S.ratio]} (اختياري)</label><textarea data-field="textByRatio" placeholder="سيبه فاضي لو نفس النص ينفع">${esc(sc.textByRatio?.[RATIO_KEY[S.ratio]] || '')}</textarea></div>`}
+        ? `<div class="field"><label>${L('f.items')}</label><textarea data-field="items">${esc((sc.items || []).join('\n'))}</textarea></div>`
+        : `<div class="field"><label>${L('f.text')}</label><textarea data-field="text">${esc(sc.text || '')}</textarea></div>
+           <div class="field"><label>${L('f.textRatio', {ratio: RATIO_LABEL[S.ratio]})}</label><textarea data-field="textByRatio" placeholder="${L('f.textRatioPh')}">${esc(sc.textByRatio?.[RATIO_KEY[S.ratio]] || '')}</textarea></div>`}
       <div class="row">
         <button class="btn ghost small" data-act="dup-scene">${t('btn.dup')}</button>
         <button class="btn ghost small" data-act="del-scene">${t('btn.del')}</button>
       </div>
-    </div>` : '<div class="plate"><h3>المشهد</h3><p style="font-size:12px;color:var(--bone-dim)">مفيش مشاهد.</p></div>';
+    </div>` : `<div class="plate"><h3>${L('scene.h')}</h3><p style="font-size:12px;color:var(--bone-dim)">${L('pv.empty')}.</p></div>`;
 
   const exportPanel = `
     <div class="plate">
-      <h3>التصدير</h3>
-      <div class="field"><label>المقاس</label><div class="seg">${seg}</div></div>
+      <h3>${L('exp.h')}</h3>
+      <div class="field"><label>${L('f.size')}</label><div class="seg">${seg}</div></div>
       <button class="btn" data-act="export">${t('btn.render')}</button>
       ${cloudOn()
-        ? `<p class="hint">الرندر بيتم على GitHub Actions من المشروع المحفوظ. التشغيل بيتسجل هنا الأول، ولو الريبو مش مضبوط هنقولك إنه ماتبعتش.</p>`
-        : S.worker.alive ? '' : '<p class="hint">العامل مش شغال دلوقتي. أول ما تدوس توليد هنحاول نشغّله على الجهاز ده؛ لو مقدرناش هنقولك بصراحة ومش هنعمل مهمة وهمية.</p>'}
+        ? `<p class="hint">${L('exp.cloud')}</p>`
+        : S.worker.alive ? '' : `<p class="hint">${L('exp.local')}</p>`}
     </div>`;
 
   const logPanel = `
     <div class="plate logplate">
-      <h3>سجل التشغيل</h3>
-      ${S.tasks.length ? S.tasks.slice(0, 6).map((t) => `<div class="logrow"><span class="nlamp ${t.state === 'done' ? 'ok' : t.state === 'running' ? 'run' : t.state === 'failed' ? 'bad' : ''}"></span><span class="logt">${esc(t.projectName || t.id)}</span><span class="logs">${stateLabel(t.state)}</span></div>`).join('') : '<div class="logrow empty">مفيش تشغيل لسه — أول تصدير هيظهر هنا.</div>'}
+      <h3>${L('log.h')}</h3>
+      ${S.tasks.length ? S.tasks.slice(0, 6).map((t) => `<div class="logrow"><span class="nlamp ${t.state === 'done' ? 'ok' : t.state === 'running' ? 'run' : t.state === 'failed' ? 'bad' : ''}"></span><span class="logt">${esc(t.projectName || t.id)}</span><span class="logs">${stateLabel(t.state)}</span></div>`).join('') : `<div class="logrow empty">${L('log.empty')}</div>`}
     </div>`;
 
   const jsonPanel = `
     <div class="plate">
-      <h3>مخرجات المشهد المحدد <span class="json-tag">JSON</span></h3>
+      <h3>${L('json.h')} <span class="json-tag">JSON</span></h3>
       <pre class="jsonbox" dir="ltr">${esc(JSON.stringify(S.tl.scenes[S.sel] || {}, null, 2))}</pre>
     </div>`;
 
@@ -388,9 +390,9 @@ function ribbons() {
         <div class="playhead" style="right:${ph.toFixed(2)}%"><i></i></div>
       </div>
     </div>
-    <div class="ribbon"><span class="rl">الصورة<i>PICTURE</i></span><div class="track">${pics}</div></div>
-    <div class="ribbon"><span class="rl">النصوص<i>TITLES</i></span><div class="track">${tits}</div></div>
-    <div class="ribbon"><span class="rl">الصوت<i>SOUND</i></span><div class="track"><div class="clip empty">الصوت في مرحلة لاحقة، المسار ده محجوز بس</div></div></div>
+    <div class="ribbon"><span class="rl">${L('rb.pic')}<i>PICTURE</i></span><div class="track">${pics}</div></div>
+    <div class="ribbon"><span class="rl">${L('rb.tit')}<i>TITLES</i></span><div class="track">${tits}</div></div>
+    <div class="ribbon"><span class="rl">${L('rb.snd')}<i>SOUND</i></span><div class="track"><div class="clip empty">${L('rb.sndEmpty')}</div></div></div>
   </div>`;
 }
 
@@ -411,9 +413,9 @@ function projectsPage() {
   const list = S.projects.length ? S.projects.map((p) => `
     <div class="card runnode">
       <span class="nodechip">PRJ · ${esc(String(p.id).slice(-4))}</span>
-      <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes != null ? `${p.scenes} مشاهد` : `${p.runs || 0} تشغيل`} · آخر تعديل ${esc(fmtWhen(p.updatedAt))}</div></div>
+      <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes != null ? L('pl.scenes', {n: p.scenes}) : L('pl.runs', {n: p.runs || 0})} · ${L('pl.last')} ${esc(fmtWhen(p.updatedAt))}</div></div>
       <button class="btn ghost small" data-open="${p.id}">${t('btn.open')}</button>
-    </div>`).join('') : '<div class="card"><div class="grow">مفيش مشاريع محفوظة لسه. ابدأ من طاولة المونتاج واعمل احفظ.</div></div>';
+    </div>`).join('') : `<div class="card"><div class="grow">${L('pl.none')}</div></div>`;
   return `<div class="page"><h2>${t('page.projects')}</h2>${banner()}${list}</div>`;
 }
 
@@ -422,20 +424,20 @@ function tasksPage() {
   const w = S.worker;
   const wtxt = cloudOn()
     ? (S.health?.ok
-        ? `متصل بالسحابة: ${S.cloud.url}${S.health.gate ? ' · محمي بكلمة سر' : ' · بدون كلمة سر'}`
-        : 'السحابة مش متصلة — راجع صفحة الإعداد.')
-    : (w.alive ? `العامل شغال (pid ${w.pid})` : 'الرندر غير متصل: مفيش عامل شغال على الجهاز. شغّله بـ npm run worker، أو اعمل تصدير من المحرر وهو هيحاول يشغّله.');
+        ? `${L('b.cloudOn', {url: S.cloud.url})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}`
+        : L('b.cloudOff'))
+    : (w.alive ? L('b.workerOn', {pid: w.pid}) : L('b.workerOff'));
 
   const rows = S.tasks.slice(0, 8);
   const maxDur = Math.max(1, ...rows.map((t) => t.renderSeconds || (t.state === 'running' ? Math.max(1, (t.progress || 0) / 100 * 8) : 1)));
   const timeline = rows.length ? `
     <div class="plate runstrip">
-      <h3>خط زمني للتشغيل <span class="json-tag">RUN LOG</span></h3>
+      <h3>${L('rl.h')} <span class="json-tag">RUN LOG</span></h3>
       <div class="rungrid">
         ${rows.map((t) => {
           const dur = t.renderSeconds != null ? t.renderSeconds : (t.state === 'running' ? Math.max(1, (t.progress || 0) / 100 * maxDur) : 1);
           const wpc = Math.max(3, Math.min(100, (dur / maxDur) * 100));
-          const label = t.renderSeconds != null ? `${t.renderSeconds}ث` : (t.state === 'running' ? `${t.progress || 0}%` : '—');
+          const label = t.renderSeconds != null ? `${t.renderSeconds}${L('unit.sec')}` : (t.state === 'running' ? `${t.progress || 0}%` : '—');
           return `<div class="runrow">
             <span class="rl2">${esc(fmtClock(t.createdAt))}</span>
             <span class="runbar-wrap"><i class="runbar ${t.state}" style="width:${wpc.toFixed(1)}%"></i></span>
@@ -452,16 +454,16 @@ function tasksPage() {
       <span class="nodechip">RUN · ${esc(String(t.id).slice(-4))}</span>
       <div class="grow">
         <div class="t">${esc(t.projectName || t.id)} <span class="badge ${t.state}">${stateLabel(t.state)}</span></div>
-        <div class="s">${t.id} · ${RATIO_LABEL[t.ratio] || t.ratio} · ${esc(fmtWhen(t.createdAt))}${t.renderSeconds != null ? ` · رندر في ${t.renderSeconds}ث` : ''}${t.bytes ? ` · ${Math.round(t.bytes / 1024)} ك.ب` : ''}</div>
+        <div class="s">${t.id} · ${RATIO_LABEL[t.ratio] || t.ratio} · ${esc(fmtWhen(t.createdAt))}${t.renderSeconds != null ? ` · ${L('tk.render')} ${t.renderSeconds}${L('unit.sec')}` : ''}${t.bytes ? ` · ${Math.round(t.bytes / 1024)} ${L('unit.kb')}` : ''}</div>
         ${t.state === 'running' ? `<div class="meter"><i style="width:${t.progress}%"></i></div>` : ''}
         ${t.error ? `<div class="errtext">${esc(t.error.code)}: ${esc(t.error.message)}</div>` : ''}
         ${t.dispatch && t.dispatch !== 'dispatched' && t.state === 'queued' ? `<div class="errtext">${esc(t.dispatch)}</div>` : ''}
       </div>
       ${t.videoUrl ? `<video class="player" controls preload="metadata" src="${t.videoUrl}"></video>` : ''}
-      ${!t.videoUrl && t.hasVideo ? (S.blobs[t.id] ? `<video class="player" controls preload="metadata" src="${S.blobs[t.id]}"></video>` : `<button class="btn ghost small" data-video="${t.id}">${t('btn.video')}</button>`) : ''}
-    </div>`).join('') : '<div class="card"><div class="grow">مفيش مهام لسه.</div></div>';
+      ${!t.videoUrl && t.hasVideo ? (S.blobs[t.id] ? `<video class="player" controls preload="metadata" src="${S.blobs[t.id]}"></video>` : `<button class="btn ghost small" data-video="${t.id}">${L('btn.video')}</button>`) : ''}
+    </div>`).join('') : `<div class="card"><div class="grow">${L('tk.none')}</div></div>`;
 
-  return `<div class="page"><h2>${t('page.tasks')}</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
+  return `<div class="page"><h2>${L('page.tasks')}</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
 }
 
 // ---------- setup checklist (cloud) ----------
@@ -514,7 +516,7 @@ function settingsPage() {
       ? `<div class="banner err">${esc(st.error)}</div>`
       : st
         ? `<div class="banner ${st.ready ? 'okb' : 'note'}">${st.ready ? t('settings.ready') : t('settings.notReady')}</div><div class="setup-grid">${rows}</div>`
-        : '<p class="hint">بتقرأ حالة الإعداد…</p>';
+        : `<p class="hint">${L('st.reading')}</p>`;
   return `<div class="page"><h2>${t('page.settings')}</h2>${banner()}${languagePanel()}${connPanel()}
     <div class="plate">
       <h3>${t('settings.checklist')} <span class="json-tag">/api/setup</span></h3>
@@ -544,21 +546,21 @@ document.addEventListener('click', async (e) => {
   const openBtn = e.target.closest('[data-open]');
   if (openBtn) {
     const {body} = await api(`/api/projects/${openBtn.dataset.open}`);
-    if (body.ok) { S.projectId = body.project.id; S.projectName = body.project.name; S.tl = body.project.timeline; S.sel = 0; S.scrub = 0; S.dirty = false; location.hash = '#/editor'; S.msg = {kind: 'ok', text: `اتفتح «${body.project.name}»`}; render(); }
+    if (body.ok) { S.projectId = body.project.id; S.projectName = body.project.name; S.tl = body.project.timeline; S.sel = 0; S.scrub = 0; S.dirty = false; location.hash = '#/editor'; S.msg = {kind: 'ok', text: L('m.opened', {name: body.project.name})}; render(); }
     return;
   }
   const vidBtn = e.target.closest('[data-video]');
   if (vidBtn && cloudOn()) {
     const id = vidBtn.dataset.video;
-    S.msg = {kind: 'note', text: 'بنجيب الفيديو من السحابة…'}; render();
+    S.msg = {kind: 'note', text: L('m.fetching')}; render();
     const headers = S.cloud.password ? {'x-app-password': S.cloud.password} : {};
     try {
       const r = await fetch(`${S.cloud.url}/api/runs/${id}/video`, {headers});
-      if (!r.ok) { S.msg = {kind: 'err', text: `الفيديو مش متاح (${r.status})`}; render(); return; }
+      if (!r.ok) { S.msg = {kind: 'err', text: L('m.vidNA', {status: r.status})}; render(); return; }
       S.blobs[id] = URL.createObjectURL(await r.blob());
       S.msg = null;
     } catch (err) {
-      S.msg = {kind: 'err', text: `مش قادر أجيب الفيديو: ${String(err?.message || err)}`};
+      S.msg = {kind: 'err', text: L('m.vidFail', {msg: String(err?.message || err)})};
     }
     render(); return;
   }
@@ -568,14 +570,14 @@ document.addEventListener('click', async (e) => {
   if (!act) return;
   if (act === 'cloud-save') {
     const url = String(S.cloudDraft.url || '').trim().replace(/\/+$/, '');
-    if (url && !/^https?:\/\//i.test(url)) { S.msg = {kind: 'err', text: 'العنوان لازم يبدأ بـ https://'}; render(); return; }
+    if (url && !/^https?:\/\//i.test(url)) { S.msg = {kind: 'err', text: L('m.https')}; render(); return; }
     S.cloud = {url, password: String(S.cloudDraft.password || '')};
     saveCloud(S.cloud);
     S.setup = null;
     await refreshState();
     S.msg = url
-      ? (S.health?.ok ? {kind: 'ok', text: `متصل بـ ${url}`} : {kind: 'err', text: `مش قادر أوصل لـ ${url}`})
-      : {kind: 'note', text: 'رجعت للسيرفر المحلي'};
+      ? (S.health?.ok ? {kind: 'ok', text: L('m.conn', {url})} : {kind: 'err', text: L('m.noReach', {url})})
+      : {kind: 'note', text: L('m.backLocal')};
     render();
     if (url && S.health?.ok) loadSetup();
     return;
@@ -586,13 +588,13 @@ document.addEventListener('click', async (e) => {
     saveCloud(S.cloud);
     S.setup = null; S.tasks = []; S.projects = []; S.health = null;
     await refreshState();
-    S.msg = {kind: 'note', text: 'رجعت للسيرفر المحلي'};
+    S.msg = {kind: 'note', text: L('m.backLocal')};
     render(); return;
   }
   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
   if (act === 'add-scene') mutate(() => {
     const n = S.tl.scenes.length + 1;
-    S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: `مشهد ${n}`});
+    S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: L('m.sceneN', {n})});
     S.sel = S.tl.scenes.length - 1;
   });
   if (act === 'del-scene') mutate(() => { if (S.tl.scenes.length > 1) { S.tl.scenes.splice(S.sel, 1); S.sel = Math.max(0, S.sel - 1); } });
@@ -602,22 +604,22 @@ document.addEventListener('click', async (e) => {
     S.tl.scenes.splice(S.sel + 1, 0, c); S.sel += 1;
   });
   if (act === 'dial') { S.scrub = Math.min(totalSec(), S.scrub + 1); const at = sceneAt(S.scrub); S.sel = at.i; render(); }
-  if (act === 'new') { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: 'مشروع جديد فاضي'}; render(); }
+  if (act === 'new') { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: L('m.newEmpty')}; render(); }
   if (act === 'save') {
     if (cloudOn()) {
       const r = await saveProjectCloud();
-      if (r.ok) { S.problems = []; S.msg = {kind: 'ok', text: `اتحفظ على السحابة · ${r.id}`}; }
+      if (r.ok) { S.problems = []; S.msg = {kind: 'ok', text: L('m.savedCloud', {id: r.id})}; }
       else { S.msg = {kind: 'err', text: r.text}; S.problems = r.problems || []; }
       render(); return;
     }
-    S.tl.meta.title = S.tl.meta.title || 'مشروع';
+    S.tl.meta.title = S.tl.meta.title || L('m.proj');
     const {status, body} = await api('/api/projects', {id: S.projectId, name: S.tl.meta.title, timeline: S.tl});
-    if (body.ok) { S.projectId = body.project.id; S.dirty = false; S.problems = body.warnings || []; S.msg = {kind: 'ok', text: `اتحفظ «${body.project.name}»`}; }
-    else { S.msg = {kind: 'err', text: 'المشروع مرفوض، صلّح الحقول دي:'}; S.problems = body.problems || []; }
+    if (body.ok) { S.projectId = body.project.id; S.dirty = false; S.problems = body.warnings || []; S.msg = {kind: 'ok', text: L('m.saved', {name: body.project.name})}; }
+    else { S.msg = {kind: 'err', text: L('m.rejected')}; S.problems = body.problems || []; }
     render();
   }
   if (act === 'export') {
-    S.msg = {kind: 'note', text: 'بنتحقق من المشروع ونجهز المهمة…'}; S.problems = []; render();
+    S.msg = {kind: 'note', text: L('m.checking')}; S.problems = []; render();
     if (cloudOn()) {
       const saved = await saveProjectCloud();
       if (!saved.ok) { S.msg = {kind: 'err', text: saved.text}; S.problems = saved.problems || []; render(); return; }
@@ -627,29 +629,29 @@ document.addEventListener('click', async (e) => {
         const dispatched = run.dispatch === 'dispatched';
         S.activeTask = run.id;
         S.msg = dispatched
-          ? {kind: 'ok', text: `التشغيل ${run.id} اتسجل واتبعت لـ GitHub Actions. تابع النتيجة من سجل المهام.`}
-          : {kind: 'err', text: `التشغيل ${run.id} اتسجل بس ماتبعتش للرندر: ${run.dispatch || 'سبب غير معروف'}. مش هنقول إن فيه فيديو بيترندر.`};
+          ? {kind: 'ok', text: L('m.dispatched', {id: run.id})}
+          : {kind: 'err', text: L('m.notSent', {id: run.id, why: run.dispatch || L('m.unknown')})};
         pollRun(run.id);
       } else if (status === 401) {
-        S.msg = {kind: 'err', text: 'كلمة السر مرفوضة. راجعها في صفحة الإعداد.'};
+        S.msg = {kind: 'err', text: L('m.pwRej')};
       } else {
-        S.msg = {kind: 'err', text: `التصدير مرفوض: ${body.error?.message || body.error || ''}`};
+        S.msg = {kind: 'err', text: L('m.exportRej', {why: body.error?.message || body.error || ''})};
         S.problems = body.problems || [];
       }
       render(); return;
     }
     const save = await api('/api/projects', {id: S.projectId, name: S.tl.meta.title, timeline: S.tl});
-    if (!save.body.ok) { S.msg = {kind: 'err', text: 'التصدير اتوقف: المشروع فيه أخطاء لازم تتصلح الأول.'}; S.problems = save.body.problems || []; render(); return; }
+    if (!save.body.ok) { S.msg = {kind: 'err', text: L('m.stopped')}; S.problems = save.body.problems || []; render(); return; }
     S.projectId = save.body.project.id; S.dirty = false;
     const {status, body} = await api('/api/render', {projectId: S.projectId, timeline: S.tl, ratio: S.ratio, name: S.tl.meta.title});
     if (body.ok) {
       S.activeTask = body.task.id;
-      S.msg = {kind: 'ok', text: `المهمة ${body.task.id} في الطابور${body.worker.started ? '، والعامل اتشغّل دلوقتي' : ''}. تابعها من سجل المهام.`};
+      S.msg = {kind: 'ok', text: L('m.queued', {id: body.task.id, started: body.worker.started ? L('m.workerStarted') : ''})};
       pollTask(body.task.id);
     } else if (status === 503) {
-      S.msg = {kind: 'err', text: 'الرندر غير متصل: مقدرناش نشغّل العامل على الجهاز ده. مفيش مهمة اتعملت. شغّل npm run worker بنفسك وجرب تاني.'};
+      S.msg = {kind: 'err', text: L('m.noWorker')};
     } else {
-      S.msg = {kind: 'err', text: `التصدير مرفوض: ${body.error?.message || ''}`}; S.problems = body.problems || [];
+      S.msg = {kind: 'err', text: L('m.exportRej', {why: body.error?.message || ''})}; S.problems = body.problems || [];
     }
     render();
   }
@@ -657,15 +659,15 @@ document.addEventListener('click', async (e) => {
 
 // Cloud saves go to D1 through the Worker: create once, then update in place.
 async function saveProjectCloud() {
-  S.tl.meta.title = S.tl.meta.title || 'مشروع';
+  S.tl.meta.title = S.tl.meta.title || L('m.proj');
   if (S.projectId) {
     const {status, body} = await api(`/api/projects/${S.projectId}`, {timeline: S.tl}, 'PUT');
     if (body.ok) { S.dirty = false; return {ok: true, id: S.projectId}; }
-    return {ok: false, text: status === 401 ? 'كلمة السر مرفوضة.' : 'المشروع مرفوض، صلّح الحقول دي:', problems: body.problems || (body.error ? [body.error] : [])};
+    return {ok: false, text: status === 401 ? L('m.pwRej2') : L('m.rejected'), problems: body.problems || (body.error ? [body.error] : [])};
   }
   const {status, body} = await api('/api/projects', {name: S.tl.meta.title, timeline: S.tl});
   if (body.ok) { S.projectId = body.project.id; S.dirty = false; return {ok: true, id: body.project.id}; }
-  return {ok: false, text: status === 401 ? 'كلمة السر مرفوضة.' : 'المشروع مرفوض، صلّح الحقول دي:', problems: body.problems || (body.error ? [body.error] : [])};
+  return {ok: false, text: status === 401 ? L('m.pwRej2') : L('m.rejected'), problems: body.problems || (body.error ? [body.error] : [])};
 }
 
 async function pollRun(id) {
@@ -678,8 +680,8 @@ async function pollRun(id) {
     if (['done', 'failed', 'stopped'].includes(t.state)) {
       S.activeTask = null;
       S.msg = t.state === 'done'
-        ? {kind: 'ok', text: 'الفيديو خلص على GitHub Actions. هتلاقيه في سجل المهام.'}
-        : {kind: 'err', text: `التشغيل فشل: ${t.error?.code || t.dispatch || 'من غير تفاصيل'}`};
+        ? {kind: 'ok', text: L('m.cloudDone')}
+        : {kind: 'err', text: L('m.runFail', {why: t.error?.code || t.dispatch || L('m.noDetail')})};
       render();
       return;
     }
@@ -698,8 +700,8 @@ async function pollTask(id) {
     if (['done', 'failed', 'stopped'].includes(t.state)) {
       S.activeTask = null;
       S.msg = t.state === 'done'
-        ? {kind: 'ok', text: `الفيديو خلص في ${t.renderSeconds}ث. هتلاقيه في سجل المهام.`}
-        : {kind: 'err', text: t.state === 'stopped' ? 'المهمة اتوقفت: العامل بطل قبل ما تخلص. شغّل العامل وجرب تاني.' : `المهمة فشلت: ${t.error?.code || ''}`};
+        ? {kind: 'ok', text: L('m.doneIn', {s: t.renderSeconds})}
+        : {kind: 'err', text: t.state === 'stopped' ? L('m.taskStopped') : L('m.taskFail', {code: t.error?.code || ''})};
       render();
       return;
     }
@@ -723,7 +725,7 @@ document.addEventListener('input', (e) => {
   if (!sc) return;
   S.dirty = true;
   if (f === 'durationSec') sc.durationSec = Number(e.target.value) || 1;
-  else if (f === 'type') { sc.type = e.target.value; if (sc.type === 'bullets' && !sc.items) { sc.items = [sc.text || 'نقطة']; delete sc.text; } if (sc.type !== 'bullets' && !sc.text) sc.text = (sc.items || [])[0] || ''; render(); }
+  else if (f === 'type') { sc.type = e.target.value; if (sc.type === 'bullets' && !sc.items) { sc.items = [sc.text || L('m.bullet')]; delete sc.text; } if (sc.type !== 'bullets' && !sc.text) sc.text = (sc.items || [])[0] || ''; render(); }
   else if (f === 'items') sc.items = e.target.value.split('\n').filter((x) => x.trim());
   else if (f === 'textByRatio') {
     const k = RATIO_KEY[S.ratio];
@@ -736,5 +738,4 @@ document.addEventListener('input', (e) => {
 // re-render text-heavy views without losing focus mid-typing
 document.addEventListener('change', () => render());
 
-setLang(initialLang());
 (async () => { await refreshState(); render(); })();
