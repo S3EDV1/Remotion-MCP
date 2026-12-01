@@ -1,0 +1,49 @@
+{
+  "url": "https://montaj-mockups.yassen3mk2004.workers.dev/node-canvas/",
+  "viewport": "1280x720",
+  "renderer": "SwiftShader software GL (sandbox) — NOT real hardware",
+  "max_frame_after_2s": "not applicable (SwiftShader software GL, unmeasured on hardware; not a pass)",
+  "wire_crossings": 0,
+  "js_ms_per_frame": "JS 0.03 ms",
+  "poster_engaged": false,
+  "mcp_copy": {
+    "at_1280": {
+      "open": true,
+      "h": [
+        244,
+        244
+      ],
+      "w": [
+        412,
+        412
+      ],
+      "done": "تم النسخ ✓ — الصق الإعداد في ملف الوكيل"
+    },
+    "at_390": {
+      "open": true,
+      "h": [
+        244,
+        244
+      ],
+      "w": [
+        362,
+        362
+      ],
+      "done": "تم النسخ ✓ — الصق الإعداد في ملف الوكيل",
+      "sheet": [
+        276,
+        844
+      ]
+    }
+  },
+  "mobile_scroll_rects": "[{\"n\":6,\"x\":135,\"y\":594,\"w\":121,\"h\":77},{\"n\":7,\"x\":135,\"y\":687,\"w\":121,\"h\":77}]",
+  "measured_at": "2026-12-01T13:02:45.478Z",
+  "frame_ms": {
+    "median": 116.7,
+    "p95": 216.7,
+    "max": 250,
+    "frames": 76
+  },
+  "window_max_frame_ms": 499.9,
+  "governor": null
+}
