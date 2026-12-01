@@ -1,0 +1,473 @@
+diff --git a/README.md b/README.md
+index 6e42b8b..e628266 100644
+--- a/README.md
++++ b/README.md
+@@ -59,6 +59,11 @@ Tests (no Cloudflare account needed): `npm run test:cloud`.
+ every API call must send it in the `x-app-password` header. Leave it unset and the API refuses
+ everything unless you set `ALLOW_OPEN=true` to run open on purpose.
+ It exists so a stranger who finds your URL cannot burn your GitHub Actions minutes.
++**Sessions and sign-out:** browser sessions are stateless (a signed cookie, seven days), so
++nothing on the server can end one. To sign every browser out, change `APP_PASSWORD` or
++`SESSION_SECRET` (set `SESSION_SECRET` so you can do it without touching the password).
++Use an `APP_PASSWORD` of at least 16 characters, and add a Cloudflare rate-limiting rule on
++`/api/login`: the Worker keeps no lockout counter. `/api/login` refuses cross-site browser requests.
+ No shared data between deployments.
+ Without a render-repo token the API says `not-dispatched` honestly and keeps the run queued.
+ 
+diff --git a/cloud/schema.sql b/cloud/schema.sql
+index 24d1acc..ca6075f 100644
+--- a/cloud/schema.sql
++++ b/cloud/schema.sql
+@@ -49,3 +49,10 @@ CREATE TABLE IF NOT EXISTS assets (
+ CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, created_at);
+ CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+ CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, created_at);
++
++-- last time the runner on the owner's machine said it is alive (one row). Re-run this file on an
++-- existing database to add it: every statement is CREATE IF NOT EXISTS.
++CREATE TABLE IF NOT EXISTS runner_heartbeat (
++  id INTEGER PRIMARY KEY CHECK (id = 1),
++  seen_at TEXT NOT NULL
++);
+diff --git a/cloud/src/index.mjs b/cloud/src/index.mjs
+index e8001a3..26e1764 100644
+--- a/cloud/src/index.mjs
++++ b/cloud/src/index.mjs
+@@ -431,6 +431,33 @@ async function runnerUpload(request, env, url) {
+ // A runner that is not GitHub Actions (a VPS, a laptop, cron) asks for the next
+ // queued run instead of being handed one. The claim is a conditional update, so
+ // two runners cannot both take the same run.
++// The runner says it is alive: a signed ping, kept as one row. Health reads it so the editor can
++// say "your runner is offline" instead of leaving runs queued with no explanation.
++export const RUNNER_ONLINE_SEC = 90;
++async function touchRunner(env) {
++  try {
++    await env.DB.prepare('INSERT INTO runner_heartbeat (id, seen_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at').bind(now()).run();
++  } catch { /* a database that has not run the new schema yet: the ping is dropped, nothing else breaks */ }
++}
++async function runnerStatus(env, nowMs = Date.now()) {
++  if (renderMode(env) !== 'runner') return null;
++  let row = null;
++  try { row = await env.DB.prepare('SELECT seen_at FROM runner_heartbeat WHERE id = 1').first(); } catch { return {online: false, lastSeenAt: null, known: false}; }
++  const seen = row?.seen_at ? Date.parse(row.seen_at) : NaN;
++  const online = Number.isFinite(seen) && nowMs - seen <= RUNNER_ONLINE_SEC * 1000;
++  return {online, lastSeenAt: Number.isFinite(seen) ? row.seen_at : null, known: true, staleAfterSec: RUNNER_ONLINE_SEC};
++}
++async function runnerHeartbeat(request, env) {
++  const lim = limits(env);
++  const ts = Number(request.headers.get('x-ts') || 0);
++  if (!Number.isFinite(ts) || !ts || Math.abs(Date.now() - ts) > lim.callbackWindowSec * 1000) {
++    return bad('a fresh x-ts header is required', 400, {code: 'STALE_PING'});
++  }
++  if (!(await runnerAuth(request, env, `heartbeat:${ts}`))) return bad('bad signature', 401);
++  await touchRunner(env);
++  return json({ok: true});
++}
++
+ async function runnerClaim(request, env) {
+   const lim = limits(env);
+   const ts = Number(request.headers.get('x-ts') || 0);
+@@ -438,6 +465,7 @@ async function runnerClaim(request, env) {
+     return bad('a fresh x-ts header is required', 400, {code: 'STALE_CLAIM'});
+   }
+   if (!(await runnerAuth(request, env, `claim:${ts}`))) return bad('bad signature', 401);
++  await touchRunner(env); // a claim is also proof the runner is alive
+   const next = await env.DB.prepare(`SELECT id, ratio, project_id FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1`).first();
+   if (!next) return json({ok: true, run: null});
+   const claim = await env.DB.prepare(`UPDATE runs SET status='dispatched', dispatch='claimed-by-runner', updated_at=? WHERE id=? AND status='queued'`)
+@@ -512,10 +540,11 @@ export default {
+ 
+     // mcp: false is a capability flag, not a failure: this Worker has no MCP surface yet,
+     // so the editor shows "not available on this host" instead of a broken tool list.
+-    if (path === '/api/health') return json({ok: true, gate: gateMode(env) === 'password', gateMode: gateMode(env), mode: renderMode(env), caps: publicLimits(env), mcp: false});
++    if (path === '/api/health') return json({ok: true, gate: gateMode(env) === 'password', gateMode: gateMode(env), mode: renderMode(env), runner: await runnerStatus(env), caps: publicLimits(env), mcp: false});
+     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
+     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
+     if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);
++    if (path === '/api/runner/heartbeat' && method === 'POST') return runnerHeartbeat(request, env);
+ 
+     // The one and only access check. Closed unless APP_PASSWORD or ALLOW_OPEN=true is set:
+     // a Worker that was deployed without either answers nothing, instead of everything.
+@@ -525,6 +554,9 @@ export default {
+       if (path === '/api/login' && method === 'POST') {
+         const url2 = url;
+         if (gateMode(env) === 'open') return json({ok: true, auth: 'open'});
++        // login-CSRF: a page on another site must not be able to sign a browser in. Browsers say where
++        // a request came from in Sec-Fetch-Site; curl and scripts send nothing and still work.
++        if (request.headers.get('sec-fetch-site') === 'cross-site') return bad('cross-site login is refused', 403, {code: 'CROSS_SITE'});
+         if (request.headers.get('origin') && request.headers.get('origin') !== url2.origin) return bad('wrong origin', 403, {code: 'ORIGIN_MISMATCH'});
+         let body = {};
+         try { body = await request.json(); } catch { /* empty body: wrong password below */ }
+diff --git a/cloud/src/setup.mjs b/cloud/src/setup.mjs
+index 50615d2..c15a9a8 100644
+--- a/cloud/src/setup.mjs
++++ b/cloud/src/setup.mjs
+@@ -3,7 +3,10 @@
+ const has = (v) => typeof v === 'string' ? v.trim().length > 0 : Boolean(v);
+ const bound = (b) => Boolean(b) && typeof b === 'object';
+ 
++export const MIN_PASSWORD = 16;
++
+ export function setupReport(env, {mode = 'actions'} = {}) {
++  const weak = has(env.APP_PASSWORD) && String(env.APP_PASSWORD).length < MIN_PASSWORD;
+   const items = [
+     {id: 'd1', label: 'Cloudflare D1 database (binding DB)', required: true, set: bound(env.DB),
+       unlocks: 'saved projects and run history', how: 'wrangler d1 create, then put the id in wrangler.toml and run schema.sql'},
+@@ -18,11 +21,17 @@ export function setupReport(env, {mode = 'actions'} = {}) {
+       set: has(env.APP_PASSWORD) || String(env.ALLOW_OPEN || '').toLowerCase() === 'true',
+       unlocks: 'the whole API: with neither set, every call except the health check and the signed runner routes is refused (503 GATE_REQUIRED), so a deployment nobody secured answers nobody',
+       how: 'wrangler secret put APP_PASSWORD (recommended), or set ALLOW_OPEN=true in wrangler.toml if you really want it open'},
+-    {id: 'password', label: 'APP_PASSWORD', required: false, set: has(env.APP_PASSWORD),
+-      unlocks: 'protects your URL so strangers cannot read your projects or use your render minutes', how: 'wrangler secret put APP_PASSWORD'},
++    {id: 'password', label: `APP_PASSWORD (at least ${MIN_PASSWORD} characters)`, required: false, set: has(env.APP_PASSWORD) && !weak, weak,
++      unlocks: 'protects your URL so strangers cannot read your projects or use your render minutes', how: `wrangler secret put APP_PASSWORD, ${MIN_PASSWORD} or more characters. Also add a Cloudflare rate-limiting rule on /api/login: this Worker keeps no lockout counter`},
++    {id: 'session-secret', label: 'SESSION_SECRET', required: false, set: has(env.SESSION_SECRET),
++      unlocks: 'sessions are stateless: nothing on the server can end one. To sign every browser out, change APP_PASSWORD or SESSION_SECRET. Setting SESSION_SECRET lets you do that without changing the password', how: 'wrangler secret put SESSION_SECRET (any long random value)'},
+     {id: 'ai', label: 'AI API keys', required: false, set: has(env.AI_API_KEY),
+       unlocks: 'future AI features only, not needed for V1', how: 'not used yet'},
+   ];
+-  const ready = items.filter((i) => i.required).every((i) => i.set);
+-  return {ready, items: items.map((i) => ({...i, status: i.set ? 'set' : (i.required ? 'missing' : 'optional-not-set')}))};
++  // a password that is set but too short is not a pass: say so, and hold renders back
++  const warnings = [];
++  if (weak) warnings.push(`APP_PASSWORD is shorter than ${MIN_PASSWORD} characters: choose a longer one`);
++  if (has(env.APP_PASSWORD) && !has(env.SESSION_SECRET)) warnings.push('SESSION_SECRET is not set: sessions are stateless, so signing everyone out means changing APP_PASSWORD');
++  const ready = items.filter((i) => i.required).every((i) => i.set) && !weak;
++  return {ready, warnings, items: items.map((i) => ({...i, status: weak && i.id === 'password' ? 'weak' : i.set ? 'set' : (i.required ? 'missing' : 'optional-not-set')}))};
+ }
+diff --git a/cloud/test/cloud.test.mjs b/cloud/test/cloud.test.mjs
+index 505ef92..bd2e3dc 100644
+--- a/cloud/test/cloud.test.mjs
++++ b/cloud/test/cloud.test.mjs
+@@ -291,11 +291,11 @@ test('setup report reads real presence and never leaks values', async () => {
+   assert.equal(r1.items.find((i) => i.id === 'github').status, 'missing');
+   assert.equal(r1.items.find((i) => i.id === 'render-gate').status, 'missing');
+   assert.equal(r1.items.find((i) => i.id === 'password').status, 'optional-not-set');
+-  const full = {...bare, CALLBACK_SECRET: 'sss-secret-value', GITHUB_TOKEN: 'ghp_x', RENDER_REPO: 'a/b', RENDER_WORKFLOW: 'render.yml', APP_PASSWORD: 'pw-secret-value'};
+-  const raw = await (await call(full, '/api/setup', {headers: {'x-app-password': 'pw-secret-value'}})).text();
++  const full = {...bare, CALLBACK_SECRET: 'sss-secret-value', GITHUB_TOKEN: 'ghp_x', RENDER_REPO: 'a/b', RENDER_WORKFLOW: 'render.yml', APP_PASSWORD: 'pw-secret-value-long-enough', SESSION_SECRET: 'sess-secret-value'};
++  const raw = await (await call(full, '/api/setup', {headers: {'x-app-password': 'pw-secret-value-long-enough'}})).text();
+   assert.equal(JSON.parse(raw).ready, true);
+   assert.equal(JSON.parse(raw).renderReady, true);
+-  assert.ok(!raw.includes('sss-secret-value') && !raw.includes('ghp_x') && !raw.includes('pw-secret-value'));
++  assert.ok(!raw.includes('sss-secret-value') && !raw.includes('ghp_x') && !raw.includes('pw-secret-value-long-enough') && !raw.includes('sess-secret-value'));
+ });
+ 
+ test('health is open even when gated, and says whether the gate is on', async () => {
+@@ -583,3 +583,60 @@ test('retention re-checks before deleting: a run that claims the snapshot after
+   assert.ok(env.BUCKET._m.has(s.key), 'the object is still there');
+   assert.ok(await real.prepare('SELECT id FROM snapshots WHERE id = ?').bind(s.snp).first(), 'and so is the row');
+ });
++
++// ---- runner heartbeat: the editor can say "runner offline"
++test('runner heartbeat: signed and fresh only; health shows never, online, then offline', async () => {
++  const env = mkEnv({RENDER_MODE: 'runner'});
++  const health = async () => (await (await call(env, '/api/health')).json());
++  let h = await health();
++  assert.equal(h.mode, 'runner');
++  assert.deepEqual([h.runner.online, h.runner.lastSeenAt], [false, null], 'no ping yet: never seen');
++  const ping = (ts, sig) => call(env, '/api/runner/heartbeat', {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': sig}});
++  const t = Date.now();
++  assert.equal((await ping(t, 'bad')).status, 401, 'unsigned ping refused');
++  assert.equal((await ping(0, await sign('cb-secret', 'heartbeat:0'))).status, 400, 'a missing or old time is refused');
++  assert.equal((await ping(t, await sign('wrong-secret', `heartbeat:${t}`))).status, 401);
++  assert.equal((await ping(t, await sign('cb-secret', `claim:${t}`))).status, 401, 'a claim signature is not a heartbeat signature');
++  assert.equal((await health()).runner.online, false, 'refused pings change nothing');
++  assert.equal((await ping(t, await sign('cb-secret', `heartbeat:${t}`))).status, 200);
++  h = await health();
++  assert.equal(h.runner.online, true);
++  assert.ok(h.runner.lastSeenAt);
++  // 2 minutes later with no ping: offline, with the last time it was seen
++  await env.DB.prepare('UPDATE runner_heartbeat SET seen_at = ? WHERE id = 1').bind(new Date(Date.now() - 120000).toISOString()).run();
++  h = await health();
++  assert.equal(h.runner.online, false);
++  assert.ok(h.runner.lastSeenAt, 'the last time it was seen is still reported');
++  // a claim counts as a sign of life too
++  await env.DB.prepare('UPDATE runner_heartbeat SET seen_at = ? WHERE id = 1').bind(new Date(Date.now() - 120000).toISOString()).run();
++  const t2 = Date.now();
++  await call(env, '/api/runner/claim', {method: 'POST', headers: {'x-ts': String(t2), 'x-signature': await sign('cb-secret', `claim:${t2}`)}});
++  assert.equal((await health()).runner.online, true);
++});
++
++test('runner heartbeat works on a closed gate, and actions mode reports no runner', async () => {
++  const closed = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', RENDER_MODE: 'runner'};
++  const t = Date.now();
++  const r = await call(closed, '/api/runner/heartbeat', {method: 'POST', headers: {'x-ts': String(t), 'x-signature': await sign('cb-secret', `heartbeat:${t}`)}});
++  assert.equal(r.status, 200, 'the signed runner route does not use the gate');
++  const actions = mkEnv();
++  assert.equal((await (await call(actions, '/api/health')).json()).runner, null);
++});
++
++test('login refuses cross-site browser requests but still works from curl; setup warns about weak passwords and a missing SESSION_SECRET', async () => {
++  const env = pwEnv();
++  const cross = await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}, headers: {'sec-fetch-site': 'cross-site'}});
++  assert.equal(cross.status, 403);
++  assert.equal((await cross.json()).code, 'CROSS_SITE');
++  assert.equal(cross.headers.get('set-cookie'), null);
++  assert.equal((await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}, headers: {'sec-fetch-site': 'same-origin', origin: BASE}})).status, 200);
++  assert.equal((await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}})).status, 200, 'curl: no Origin, no Sec-Fetch-Site');
++  const short = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'short-pw'});
++  assert.equal(short.items.find((i) => i.id === 'password').status, 'weak');
++  assert.equal(short.ready, false);
++  assert.ok(short.warnings.some((w) => /shorter than 16/.test(w)));
++  const noSecret = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'a-long-enough-password'});
++  assert.ok(noSecret.warnings.some((w) => /SESSION_SECRET is not set/.test(w)), 'a missing SESSION_SECRET is warned about');
++  const ok = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'a-long-enough-password', SESSION_SECRET: 's'});
++  assert.ok(!ok.warnings.some((w) => /SESSION_SECRET|shorter/.test(w)));
++});
+diff --git a/editor/public/app.css b/editor/public/app.css
+index 15ae705..1e08ad1 100644
+--- a/editor/public/app.css
++++ b/editor/public/app.css
+@@ -59,6 +59,7 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
+ .errtext{color:var(--bad);font-size:12px;margin-block-start:4px}
+ .banner{border:1px solid var(--line);border-radius:var(--r-ctl);padding:var(--size-3);background:var(--panel);font-weight:600}
+ .banner.okb{border-color:var(--ok)}
++.banner.warnb{border-color:var(--warn)}
+ .banner.err{border-color:var(--bad);background:var(--accent-deep)}
+ .banner .problems{margin:6px 0 0;padding-inline-start:18px;font-weight:400;font-size:12.5px}
+ .banner .problems code{font-family:var(--mono);color:var(--bad)}
+diff --git a/editor/public/app.js b/editor/public/app.js
+index 17d4331..bdf12ff 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -28,6 +28,14 @@ function saveCloud(cfg) {
+   try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
+ }
+ const cloudOn = () => Boolean(S.cloud.url);
++// What the Worker says about the runner on the owner's machine: 'na' when this deployment does not
++// use one (or health is not known), otherwise online, offline, or never (no ping ever arrived).
++function runnerState(h) {
++  const r = h?.ok && h.mode === 'runner' ? h.runner : null;
++  if (!r) return 'na';
++  if (r.online) return 'online';
++  return r.lastSeenAt ? 'offline' : 'never';
++}
+ const fmtClock = (iso) => {
+   const d = new Date(iso);
+   if (Number.isNaN(d.getTime())) return String(iso || '').slice(11, 19);
+@@ -262,9 +270,10 @@ function topBar() {
+   const cloud = cloudOn();
+   const cloudOk = cloud && S.health?.ok;
+   const up = cloud ? cloudOk : w.alive;
+-  const lampCls = up ? (busy ? 'lamp warn' : 'lamp ok') : 'lamp';
++  const lampCls = up ? (busy || (cloud && ['offline', 'never'].includes(runnerState(S.health))) ? 'lamp warn' : 'lamp ok') : 'lamp';
++  const rs = cloud ? runnerState(S.health) : 'na';
+   const lampTxt = cloud
+-    ? (cloudOk ? (busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
++    ? (cloudOk ? (rs === 'offline' || rs === 'never' ? t('lamp.runner.off') : busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
+     : (w.alive ? (busy ? t('lamp.worker.busy') : t('lamp.worker.on')) : t('lamp.worker.off'));
+   const menu = S.menu
+     ? `<div class="menu" id="appMenu" role="menu">
+@@ -515,9 +524,12 @@ function projectsPage() {
+ const stateLabel = (s) => t(`state.${s}`);
+ function tasksPage() {
+   const w = S.worker;
++  const rs = cloudOn() ? runnerState(S.health) : 'na';
++  const runnerNote = rs === 'offline' ? ' ' + L('b.runnerOff', {when: fmtClock(S.health.runner.lastSeenAt)}) : rs === 'never' ? ' ' + L('b.runnerNever') : '';
++  const bannerCls = cloudOn() ? (!S.health?.ok ? 'note' : rs === 'offline' || rs === 'never' ? 'warnb' : 'okb') : (w.alive ? 'okb' : 'note');
+   const wtxt = cloudOn()
+     ? (S.health?.ok
+-        ? `${L('b.cloudOn', {url: S.cloud.url})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}`
++        ? `${L('b.cloudOn', {url: S.cloud.url})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}${runnerNote}`
+         : L('b.cloudOff'))
+     : (w.alive ? L('b.workerOn', {pid: w.pid}) : L('b.workerOff'));
+ 
+@@ -556,7 +568,7 @@ function tasksPage() {
+       ${!t.videoUrl && t.hasVideo ? (S.blobs[t.id] ? `<video class="player" controls preload="metadata" src="${S.blobs[t.id]}"></video>` : `<button class="btn ghost small" data-video="${t.id}">${L('btn.video')}</button>`) : ''}
+     </div>`).join('') : `<div class="card"><div class="grow">${L('tk.none')}</div></div>`;
+ 
+-  return `<div class="page"><h2>${L('page.tasks')}</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
++  return `<div class="page"><h2>${L('page.tasks')}</h2><div class="banner ${bannerCls}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
+ }
+ 
+ // ---------- setup checklist (cloud) ----------
+@@ -572,6 +584,7 @@ function connPanel() {
+       <h3>${t('settings.connection')} <span class="nodechip">API</span></h3>
+       <div class="field"><label>${t('settings.apiUrl')}</label><input type="text" dir="ltr" placeholder="https://your-worker.workers.dev" value="${esc(S.cloudDraft.url)}" data-cloud="url"></div>
+       <div class="field"><label>${t('settings.password')}</label><input type="password" dir="ltr" autocomplete="off" value="${esc(S.cloudDraft.password)}" data-cloud="password"></div>
++      <p class="hint">${t('settings.sessionsNote')}</p>
+       <div class="row">
+         <button class="btn small" data-act="cloud-save">${t('btn.connect')}</button>
+         <button class="btn ghost small" data-act="cloud-clear">${t('btn.local')}</button>
+diff --git a/editor/public/i18n.js b/editor/public/i18n.js
+index f5a65c2..d2ebc43 100644
+--- a/editor/public/i18n.js
++++ b/editor/public/i18n.js
+@@ -83,6 +83,7 @@ export const STRINGS = {
+     'lamp.cloud.on': 'متصل بالسحابة',
+     'lamp.cloud.busy': 'السحابة بترندر',
+     'lamp.cloud.off': 'السحابة مش متصلة',
++    'lamp.runner.off': 'الرنر مش متصل',
+     'lamp.worker.on': 'العامل متصل',
+     'lamp.worker.busy': 'العامل بيرندر',
+     'lamp.worker.off': 'الرندر غير متصل',
+@@ -125,6 +126,7 @@ export const STRINGS = {
+     'settings.localOnly': 'قائمة الإعداد بتتقرأ من السيرفر السحابي. حط عنوان الـ API فوق الأول.',
+     'settings.apiUrl': 'عنوان الـ API',
+     'settings.password': 'كلمة السر المشتركة (لو مفعّلة على السيرفر)',
++    'settings.sessionsNote': 'الجلسات على السحابة بدون حالة على السيرفر: مفيش حاجة تقفلها من هناك. تسجّل خروج من كل المتصفحات بتغيير APP_PASSWORD أو SESSION_SECRET. استخدم كلمة سر ١٦ حرف على الأقل.',
+     'settings.storageNote': 'عنوان السيرفر وكلمة السر بيتحفظوا في المتصفح ده بس، ومش بيتبعتوا لأ أي مكان غير سيرفرك.',
+     'settings.onLocal': 'حالياً على السيرفر المحلي (npm run editor).',
+     'settings.unlocks': 'بيفتح',
+@@ -194,6 +196,8 @@ export const STRINGS = {
+     'b.gateOff': ' · بدون كلمة سر',
+     'b.cloudOff': 'السحابة مش متصلة — راجع صفحة الإعداد.',
+     'b.workerOn': 'العامل شغال (pid {pid})',
++    'b.runnerOff': 'الرنر على جهازك مش متصل (آخر إشارة {when}). المهام هتفضل في الانتظار لحد ما تشغّله.',
++    'b.runnerNever': 'لسه مفيش رنر اتصل بالسحابة. المهام هتفضل في الانتظار لحد ما تشغّله على جهازك.',
+     'b.workerOff': 'الرندر غير متصل: مفيش عامل شغال على الجهاز. شغّله بـ npm run worker، أو اعمل تصدير من المحرر وهو هيحاول يشغّله.',
+     'rl.h': 'خط زمني للتشغيل',
+     'tk.render': 'رندر في',
+@@ -391,6 +395,7 @@ export const STRINGS = {
+     'lamp.cloud.on': 'Cloud connected',
+     'lamp.cloud.busy': 'Cloud rendering',
+     'lamp.cloud.off': 'Cloud not connected',
++    'lamp.runner.off': 'Runner offline',
+     'lamp.worker.on': 'Worker connected',
+     'lamp.worker.busy': 'Worker rendering',
+     'lamp.worker.off': 'Render not connected',
+@@ -433,6 +438,7 @@ export const STRINGS = {
+     'settings.localOnly': 'The checklist is read from the cloud server. Put the API address above first.',
+     'settings.apiUrl': 'API address',
+     'settings.password': 'Shared password (if the server has one)',
++    'settings.sessionsNote': 'Cloud sessions are stateless: nothing on the server can end one. To sign every browser out, change APP_PASSWORD or SESSION_SECRET. Use a password of at least 16 characters.',
+     'settings.storageNote': 'The address and password are stored in this browser only, and are sent nowhere except your own server.',
+     'settings.onLocal': 'Currently on the local server (npm run editor).',
+     'settings.unlocks': 'unlocks',
+@@ -502,6 +508,8 @@ export const STRINGS = {
+     'b.gateOff': ' · no password',
+     'b.cloudOff': 'The cloud is not connected. Check the settings page.',
+     'b.workerOn': 'Worker running (pid {pid})',
++    'b.runnerOff': 'The runner on your machine is offline (last seen {when}). Runs wait in the queue until you start it.',
++    'b.runnerNever': 'No runner has connected to the cloud yet. Runs wait in the queue until you start one on your machine.',
+     'b.workerOff': 'Rendering is offline: no worker is running on this machine. Start it with npm run worker, or export from the editor and it will try to start it.',
+     'rl.h': 'Run timeline',
+     'tk.render': 'Rendered in',
+diff --git a/scripts/cloud-render.mjs b/scripts/cloud-render.mjs
+index 39ea7cb..e5b4e91 100644
+--- a/scripts/cloud-render.mjs
++++ b/scripts/cloud-render.mjs
+@@ -37,6 +37,13 @@ async function report(runId, body) {
+   return r.ok;
+ }
+ 
++// Tell the Worker we are alive. Fire and forget: a missed ping only makes the editor say
++// "runner offline" a little early; it never stops a render.
++async function ping() {
++  const ts = Date.now();
++  try { await fetch(`${base}/api/runner/heartbeat`, {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': hmac(`heartbeat:${ts}`)}}); } catch { /* offline: try again next time */ }
++}
++
+ async function claimNext() {
+   const ts = Date.now();
+   const r = await fetch(`${base}/api/runner/claim`, {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': hmac(`claim:${ts}`)}});
+@@ -97,6 +104,14 @@ if (RUN_ID) {
+   process.exit(ok ? 0 : 1);
+ }
+ 
++let beat = null;
++if (loopSeconds) {
++  // every 30 seconds, also while a long render is running
++  beat = setInterval(ping, 30000);
++  beat.unref?.();
++  await ping();
++}
++
+ do {
+   const run = await claimNext();
+   if (run) {
+diff --git a/tests/canvas-menu.test.mjs b/tests/canvas-menu.test.mjs
+index 4b23e1b..f973716 100644
+--- a/tests/canvas-menu.test.mjs
++++ b/tests/canvas-menu.test.mjs
+@@ -8,7 +8,7 @@ import {mkdtempSync} from 'node:fs';
+ import {tmpdir} from 'node:os';
+ import {join} from 'node:path';
+ 
+-const PORT = 4392;
++const PORT = 4410;
+ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+ test('canvas: back arrow, "..." menu and sheet close buttons', {timeout: 180000}, async () => {
+   const dir = mkdtempSync(join(tmpdir(), 'rmcp-menu-'));
+diff --git a/tests/cloud-password-storage.test.mjs b/tests/cloud-password-storage.test.mjs
+index d275f06..aba0e21 100644
+--- a/tests/cloud-password-storage.test.mjs
++++ b/tests/cloud-password-storage.test.mjs
+@@ -7,7 +7,7 @@ import {mkdtempSync} from 'node:fs';
+ import {tmpdir} from 'node:os';
+ import {join} from 'node:path';
+ 
+-const PORT = 4393;
++const PORT = 4411;
+ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+ test('cloud password is not stored in localStorage', {timeout: 120000}, async () => {
+   const dir = mkdtempSync(join(tmpdir(), 'rmcp-pw-'));
+diff --git a/tests/runner-offline-ui.test.mjs b/tests/runner-offline-ui.test.mjs
+new file mode 100644
+index 0000000..f61c614
+--- /dev/null
++++ b/tests/runner-offline-ui.test.mjs
+@@ -0,0 +1,62 @@
++// With a cloud URL saved and the deployment in runner mode, the editor says when the runner on the
++// owner's machine is offline (or never connected), and says nothing when it is online or not used.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {spawn} from 'node:child_process';
++import {createServer} from 'node:http';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++const PORT = 4412;
++const STUB = 4413;
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++test('runner-offline state in the editor, from the Worker health flag', {timeout: 180000}, async () => {
++  let health = {};
++  const stub = createServer((req, res) => {
++    res.setHeader('access-control-allow-origin', '*');
++    res.setHeader('access-control-allow-headers', '*');
++    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
++    res.setHeader('content-type', 'application/json');
++    if (req.url.startsWith('/api/health')) return res.end(JSON.stringify({ok: true, gate: true, caps: {}, mcp: false, ...health}));
++    if (req.url.startsWith('/api/runs')) return res.end(JSON.stringify({ok: true, runs: []}));
++    res.end(JSON.stringify({ok: true, projects: [], runs: []}));
++  });
++  await new Promise((r) => stub.listen(STUB, '127.0.0.1', r));
++  const dir = mkdtempSync(join(tmpdir(), 'rmcp-ro-'));
++  const srv = spawn(process.execPath, ['editor/server.mjs'], {env: {...process.env, PORT: String(PORT), AUTH_MODE: 'open', RMCP_DATA_DIR: dir}, stdio: 'ignore'});
++  let browser;
++  try {
++    for (let i = 0; i < 40; i++) { try { await fetch(`http://127.0.0.1:${PORT}/api/state`); break; } catch { await sleep(250); } }
++    const {ensureBrowser, openBrowser} = await import('@remotion/renderer');
++    await ensureBrowser();
++    browser = await openBrowser('chrome', {chromiumOptions: {}});
++    const page = await browser.newPage({context: () => null, logLevel: 'error', indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => {}});
++    await page.setViewport({width: 390, height: 820, deviceScaleFactor: 1});
++    await page.goto({url: `http://127.0.0.1:${PORT}/login.html`, timeout: 30000});
++    await page.evaluate((u) => localStorage.setItem('montaj.cloud.v1', JSON.stringify({url: u})), `http://127.0.0.1:${STUB}`);
++
++    const read = async (h) => {
++      health = h;
++      await page.goto({url: 'about:blank', timeout: 30000});
++      await page.goto({url: `http://127.0.0.1:${PORT}/#/tasks`, timeout: 30000});
++      await page.evaluate(() => { location.hash = '#/tasks'; });
++      await sleep(1800);
++      return page.evaluate(() => ({text: document.body.innerText, lamp: document.querySelector('header.top .s')?.textContent || ''}));
++    };
++    const off = await read({mode: 'runner', runner: {online: false, lastSeenAt: new Date(Date.now() - 600000).toISOString(), known: true}});
++    assert.ok(off.lamp.includes('الرنر مش متصل'), `lamp says the runner is offline (${off.lamp})`);
++    assert.ok(off.text.includes('الرنر على جهازك مش متصل'), 'the tasks page explains runs wait');
++    const never = await read({mode: 'runner', runner: {online: false, lastSeenAt: null, known: true}});
++    assert.ok(never.text.includes('لسه مفيش رنر اتصل'), 'never connected is its own message');
++    const on = await read({mode: 'runner', runner: {online: true, lastSeenAt: new Date().toISOString(), known: true}});
++    assert.ok(!on.text.includes('مش متصل (آخر') && !on.text.includes('لسه مفيش رنر'), 'online: no runner warning');
++    assert.ok(on.lamp.includes('متصل بالسحابة'), `online: lamp is the normal cloud text (${on.lamp})`);
++    const actions = await read({mode: 'actions', runner: null});
++    assert.ok(!actions.text.includes('الرنر على جهازك') && !actions.lamp.includes('الرنر'), 'actions mode never mentions a runner');
++  } finally {
++    try { await browser?.close({silent: true}); } catch {}
++    srv.kill();
++    stub.close();
++  }
++});

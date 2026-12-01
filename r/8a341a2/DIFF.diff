@@ -1,0 +1,159 @@
+diff --git a/cloud/src/index.mjs b/cloud/src/index.mjs
+index 26e1764..0fc6215 100644
+--- a/cloud/src/index.mjs
++++ b/cloud/src/index.mjs
+@@ -439,6 +439,14 @@ async function touchRunner(env) {
+     await env.DB.prepare('INSERT INTO runner_heartbeat (id, seen_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at').bind(now()).run();
+   } catch { /* a database that has not run the new schema yet: the ping is dropped, nothing else breaks */ }
+ }
++// Which tables this database actually has. Only used to tell the owner to run the schema update.
++async function schemaState(env) {
++  try {
++    const row = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='runner_heartbeat'").first();
++    return {runnerHeartbeat: Boolean(row)};
++  } catch { return null; }
++}
++
+ async function runnerStatus(env, nowMs = Date.now()) {
+   if (renderMode(env) !== 'runner') return null;
+   let row = null;
+@@ -578,7 +586,7 @@ export default {
+     }
+ 
+     if (path === '/api/setup') {
+-      const report = setupReport(env, {mode: renderMode(env)});
++      const report = setupReport(env, {mode: renderMode(env), schema: await schemaState(env)});
+       const lim = limits(env);
+       return json({ok: true, ...report, renderReady: report.ready && gateMode(env) !== 'closed'});
+     }
+diff --git a/cloud/src/setup.mjs b/cloud/src/setup.mjs
+index c15a9a8..ee7b003 100644
+--- a/cloud/src/setup.mjs
++++ b/cloud/src/setup.mjs
+@@ -5,7 +5,9 @@ const bound = (b) => Boolean(b) && typeof b === 'object';
+ 
+ export const MIN_PASSWORD = 16;
+ 
+-export function setupReport(env, {mode = 'actions'} = {}) {
++// schema: what the live database actually has, when the caller could check it
++// ({runnerHeartbeat: boolean}). Omitted by callers that have no database to look at.
++export function setupReport(env, {mode = 'actions', schema = null} = {}) {
+   const weak = has(env.APP_PASSWORD) && String(env.APP_PASSWORD).length < MIN_PASSWORD;
+   const items = [
+     {id: 'd1', label: 'Cloudflare D1 database (binding DB)', required: true, set: bound(env.DB),
+@@ -23,6 +25,8 @@ export function setupReport(env, {mode = 'actions'} = {}) {
+       how: 'wrangler secret put APP_PASSWORD (recommended), or set ALLOW_OPEN=true in wrangler.toml if you really want it open'},
+     {id: 'password', label: `APP_PASSWORD (at least ${MIN_PASSWORD} characters)`, required: false, set: has(env.APP_PASSWORD) && !weak, weak,
+       unlocks: 'protects your URL so strangers cannot read your projects or use your render minutes', how: `wrangler secret put APP_PASSWORD, ${MIN_PASSWORD} or more characters. Also add a Cloudflare rate-limiting rule on /api/login: this Worker keeps no lockout counter`},
++    {id: 'schema', label: 'schema.sql applied', required: true, set: schema ? schema.runnerHeartbeat !== false : true,
++      unlocks: 'the runner heartbeat and the tables the API writes to', how: 'npx wrangler d1 execute <database> --file cloud/schema.sql (safe to run again)'},
+     {id: 'session-secret', label: 'SESSION_SECRET', required: false, set: has(env.SESSION_SECRET),
+       unlocks: 'sessions are stateless: nothing on the server can end one. To sign every browser out, change APP_PASSWORD or SESSION_SECRET. Setting SESSION_SECRET lets you do that without changing the password', how: 'wrangler secret put SESSION_SECRET (any long random value)'},
+     {id: 'ai', label: 'AI API keys', required: false, set: has(env.AI_API_KEY),
+@@ -30,6 +34,7 @@ export function setupReport(env, {mode = 'actions'} = {}) {
+   ];
+   // a password that is set but too short is not a pass: say so, and hold renders back
+   const warnings = [];
++  if (schema && schema.runnerHeartbeat === false) warnings.push('the database is missing the runner_heartbeat table: run the schema update (cloud/schema.sql, every statement is CREATE IF NOT EXISTS), or the runner heartbeat is dropped');
+   if (weak) warnings.push(`APP_PASSWORD is shorter than ${MIN_PASSWORD} characters: choose a longer one`);
+   if (has(env.APP_PASSWORD) && !has(env.SESSION_SECRET)) warnings.push('SESSION_SECRET is not set: sessions are stateless, so signing everyone out means changing APP_PASSWORD');
+   const ready = items.filter((i) => i.required).every((i) => i.set) && !weak;
+diff --git a/cloud/test/cloud.test.mjs b/cloud/test/cloud.test.mjs
+index bd2e3dc..bdb4f4e 100644
+--- a/cloud/test/cloud.test.mjs
++++ b/cloud/test/cloud.test.mjs
+@@ -640,3 +640,17 @@ test('login refuses cross-site browser requests but still works from curl; setup
+   const ok = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'a-long-enough-password', SESSION_SECRET: 's'});
+   assert.ok(!ok.warnings.some((w) => /SESSION_SECRET|shorter/.test(w)));
+ });
++
++test('setup says to run the schema update when the database is missing runner_heartbeat', async () => {
++  const env = mkEnv({APP_PASSWORD: 'a-long-enough-password', SESSION_SECRET: 's', RENDER_MODE: 'runner'});
++  const hdr = {'x-app-password': 'a-long-enough-password'};
++  let body = await (await call(env, '/api/setup', {headers: hdr})).json();
++  assert.equal(body.items.find((i) => i.id === 'schema').status, 'set', 'a fresh schema has the table');
++  assert.ok(!body.warnings.some((w) => /schema update/.test(w)));
++  await env.DB.prepare('DROP TABLE runner_heartbeat').run();
++  body = await (await call(env, '/api/setup', {headers: hdr})).json();
++  assert.equal(body.items.find((i) => i.id === 'schema').status, 'missing');
++  assert.ok(body.warnings.some((w) => /schema update/.test(w)), 'the warning names the schema update');
++  const h = await (await call(env, '/api/health')).json();
++  assert.equal(h.runner.online, false);
++});
+diff --git a/editor/public/app.css b/editor/public/app.css
+index 1e08ad1..5873b7a 100644
+--- a/editor/public/app.css
++++ b/editor/public/app.css
+@@ -33,6 +33,7 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
+ }
+ /* shell: the "..." menu, its items, and the toast */
+ .top{position:relative}
++.top .s{font-size:1rem;line-height:1.3;color:var(--bone-2);white-space:nowrap}
+ .morebtn{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;font-size:15px;cursor:pointer}
+ .morebtn:hover{background:var(--panel)}
+ .menu{position:absolute;inset-block-start:calc(100% + 4px);inset-inline-end:var(--size-3);z-index:20;min-inline-size:210px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-card);padding:var(--size-1);display:grid;gap:2px}
+@@ -59,7 +60,7 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
+ .errtext{color:var(--bad);font-size:12px;margin-block-start:4px}
+ .banner{border:1px solid var(--line);border-radius:var(--r-ctl);padding:var(--size-3);background:var(--panel);font-weight:600}
+ .banner.okb{border-color:var(--ok)}
+-.banner.warnb{border-color:var(--warn)}
++.banner.warnb{border-color:var(--lamp)}
+ .banner.err{border-color:var(--bad);background:var(--accent-deep)}
+ .banner .problems{margin:6px 0 0;padding-inline-start:18px;font-weight:400;font-size:12.5px}
+ .banner .problems code{font-family:var(--mono);color:var(--bad)}
+diff --git a/editor/public/app.js b/editor/public/app.js
+index bdf12ff..9c2a971 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -28,6 +28,8 @@ function saveCloud(cfg) {
+   try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
+ }
+ const cloudOn = () => Boolean(S.cloud.url);
++// the host is what a person recognises; the full url belongs in Settings, not in a banner
++const hostOf = (u) => { try { return new URL(u).host; } catch { return String(u || ''); } };
+ // What the Worker says about the runner on the owner's machine: 'na' when this deployment does not
+ // use one (or health is not known), otherwise online, offline, or never (no ping ever arrived).
+ function runnerState(h) {
+@@ -529,7 +531,7 @@ function tasksPage() {
+   const bannerCls = cloudOn() ? (!S.health?.ok ? 'note' : rs === 'offline' || rs === 'never' ? 'warnb' : 'okb') : (w.alive ? 'okb' : 'note');
+   const wtxt = cloudOn()
+     ? (S.health?.ok
+-        ? `${L('b.cloudOn', {url: S.cloud.url})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}${runnerNote}`
++        ? `${L('b.cloudOn', {url: hostOf(S.cloud.url)})}${S.health.gate ? L('b.gateOn') : L('b.gateOff')}${runnerNote}`
+         : L('b.cloudOff'))
+     : (w.alive ? L('b.workerOn', {pid: w.pid}) : L('b.workerOff'));
+ 
+diff --git a/tests/runner-offline-ui.test.mjs b/tests/runner-offline-ui.test.mjs
+index f61c614..638e063 100644
+--- a/tests/runner-offline-ui.test.mjs
++++ b/tests/runner-offline-ui.test.mjs
+@@ -42,11 +42,28 @@ test('runner-offline state in the editor, from the Worker health flag', {timeout
+       await page.goto({url: `http://127.0.0.1:${PORT}/#/tasks`, timeout: 30000});
+       await page.evaluate(() => { location.hash = '#/tasks'; });
+       await sleep(1800);
+-      return page.evaluate(() => ({text: document.body.innerText, lamp: document.querySelector('header.top .s')?.textContent || ''}));
++      return page.evaluate(() => {
++        const b = document.querySelector('.banner');
++        const cs = b ? getComputedStyle(b) : null;
++        const lampEl = document.querySelector('header.top .s');
++        return {
++          text: document.body.innerText,
++          lamp: lampEl?.textContent || '',
++          lampSize: lampEl ? parseFloat(getComputedStyle(lampEl).fontSize) : 0,
++          border: cs ? cs.borderTopColor : '',
++          yellow: getComputedStyle(document.documentElement).getPropertyValue('--lamp').trim(),
++          banner: b ? b.textContent : '',
++        };
++      });
+     };
+     const off = await read({mode: 'runner', runner: {online: false, lastSeenAt: new Date(Date.now() - 600000).toISOString(), known: true}});
+     assert.ok(off.lamp.includes('الرنر مش متصل'), `lamp says the runner is offline (${off.lamp})`);
+     assert.ok(off.text.includes('الرنر على جهازك مش متصل'), 'the tasks page explains runs wait');
++    const hex = (rgb) => '#' + rgb.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
++    assert.equal(hex(off.border), off.yellow.toLowerCase(), `offline: the banner border is the warning yellow (${off.border} vs ${off.yellow})`);
++    assert.ok(off.lampSize >= 14, `the lamp label is ${off.lampSize}px, needs to be readable`);
++    assert.ok(!off.banner.includes('http://'), `the banner shows the host, not the full url (${off.banner})`);
++    assert.ok(off.banner.includes('127.0.0.1:4413'), 'the host is still named');
+     const never = await read({mode: 'runner', runner: {online: false, lastSeenAt: null, known: true}});
+     assert.ok(never.text.includes('لسه مفيش رنر اتصل'), 'never connected is its own message');
+     const on = await read({mode: 'runner', runner: {online: true, lastSeenAt: new Date().toISOString(), known: true}});
