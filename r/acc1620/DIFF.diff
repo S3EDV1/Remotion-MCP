@@ -1,0 +1,564 @@
+diff --git a/core/mcp.mjs b/core/mcp.mjs
+index 4c6a8cb..aa2b45e 100644
+--- a/core/mcp.mjs
++++ b/core/mcp.mjs
+@@ -8,13 +8,14 @@
+ //
+ // Read tools carry readOnlyHint, so a client does not ask for confirmation on every
+ // read. Delete tools never do: they stay write tools, so the client asks first.
++import {removeProject} from './project-ops.mjs';
+ import {existsSync, statSync, readFileSync, writeFileSync, mkdirSync} from 'node:fs';
+ import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
+ import {spawn} from 'node:child_process';
+ import {join} from 'node:path';
+ import {validateTimeline, formatProblems, RATIOS} from './validate.mjs';
+ import {
+-  ROOT, listProjects, readProject, saveProject, deleteProject, duplicateProject,
++  ROOT, listProjects, readProject, saveProject as saveProjectRaw, duplicateProject as duplicateProjectRaw,
+   createTask, readTask, listTasks, updateTask, workerInfo,
+ } from './store.mjs';
+ import {NODE_TYPES, NODE_STATUSES, nodeStatusSummary, nodeById, SCENE_NODE} from './nodes.mjs';
+@@ -60,6 +61,9 @@ class ToolError extends Error {
+   }
+ }
+ const fail = (code, message, extra) => { throw new ToolError(code, message, extra); };
++const nameGuard = (fn) => (...a) => { try { return fn(...a); } catch (e) { if (e?.code === 'NAME_TOO_LONG') fail('NAME_TOO_LONG', e.message); throw e; } };
++const saveProject = nameGuard(saveProjectRaw);
++const duplicateProject = nameGuard(duplicateProjectRaw);
+ 
+ // ---- project helpers
+ function project(projectId) {
+@@ -240,8 +244,8 @@ tool({
+   handler: async ({projectId}) => {
+     const p = readProject(projectId);
+     if (!p) fail('PROJECT_NOT_FOUND', `no project with id ${projectId}`);
+-    deleteProject(projectId);
+-    return {ok: true, deleted: projectId};
++    try { var r = removeProject(projectId); } catch (e) { if (e?.code === 'PROJECT_HAS_ACTIVE_RENDER') fail(e.code, e.message); throw e; }
++    return {ok: true, deleted: projectId, viewerLinkRevoked: r.revokedViewer};
+   },
+ });
+ 
+diff --git a/core/project-ops.mjs b/core/project-ops.mjs
+new file mode 100644
+index 0000000..e1d215c
+--- /dev/null
++++ b/core/project-ops.mjs
+@@ -0,0 +1,29 @@
++// Deleting a project touches more than its file: a render may still be using it and a
++// view-only link may point at it. One function does it all, so the projects page and the
++// MCP tool cannot disagree.
++import {readProject, deleteProject, listTasks} from './store.mjs';
++import {viewerStatus, revokeViewer} from './viewer.mjs';
++
++export class ProjectBusy extends Error {
++  constructor(n) { super(`this project has ${n} render${n === 1 ? '' : 's'} queued or running; wait for it or stop it first`); this.code = 'PROJECT_HAS_ACTIVE_RENDER'; }
++}
++
++const ACTIVE = new Set(['queued', 'running']);
++
++// what deleting this project would affect, for the confirm dialog
++export function deleteInfo(id) {
++  const activeRenders = listTasks({limit: 500}).filter((t) => t.projectId === id && ACTIVE.has(t.state)).length;
++  const v = viewerStatus();
++  const viewerLink = Boolean(v.exists && v.projectId === id && v.state === 'active');
++  return {activeRenders, viewerLink};
++}
++
++export function removeProject(id) {
++  if (!readProject(id)) return {ok: false, notFound: true};
++  const info = deleteInfo(id);
++  if (info.activeRenders) throw new ProjectBusy(info.activeRenders);
++  let revokedViewer = false;
++  if (info.viewerLink) { revokeViewer(); revokedViewer = true; }
++  deleteProject(id);
++  return {ok: true, revokedViewer};
++}
+diff --git a/core/store.mjs b/core/store.mjs
+index aec5bc7..31cd997 100644
+--- a/core/store.mjs
++++ b/core/store.mjs
+@@ -97,9 +97,17 @@ export function deleteTask(id) {
+ // ---- projects
+ const projectFile = (id) => join(PROJECTS_DIR, `${id}.json`);
+ 
++// A project name is a label, not a document: one limit, enforced where it is written.
++export const MAX_NAME = 120;
++export class NameTooLong extends Error {
++  constructor() { super(`a project name is at most ${MAX_NAME} characters`); this.code = 'NAME_TOO_LONG'; }
++}
++
+ export function saveProject({id, name, timeline}) {
+   const pid = id || newId('p');
+-  const record = {id: pid, name: name || timeline?.meta?.title || 'مشروع', updatedAt: new Date().toISOString(), timeline};
++  const finalName = name || timeline?.meta?.title || 'مشروع';
++  if (String(finalName).length > MAX_NAME) throw new NameTooLong();
++  const record = {id: pid, name: finalName, updatedAt: new Date().toISOString(), timeline};
+   atomicWriteJson(projectFile(pid), record);
+   return record;
+ }
+@@ -148,5 +156,5 @@ export function deleteProject(id) {
+ export function duplicateProject(id, name) {
+   const src = readProject(id);
+   if (!src) return null;
+-  return saveProject({name: name || `${src.name} (copy)`, timeline: structuredClone(src.timeline)});
++  return saveProject({name: name || `${String(src.name).slice(0, MAX_NAME - 7)} (copy)`, timeline: structuredClone(src.timeline)});
+ }
+diff --git a/editor/public/app.css b/editor/public/app.css
+index 13c52ff..15ae705 100644
+--- a/editor/public/app.css
++++ b/editor/public/app.css
+@@ -179,6 +179,8 @@ input[type=range]{inline-size:100%;accent-color:var(--tab);min-block-size:var(--
+ .trow{display:flex;gap:var(--size-2);align-items:baseline;font-size:12px;flex-wrap:wrap}
+ .tk{flex:none;min-inline-size:80px;font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:var(--steel)}
+ .tv{flex:1;min-inline-size:0;color:var(--bone-2);line-height:1.7;unicode-bidi:plaintext}
++html[dir=rtl] .tv{text-align:right}
++html[dir=ltr] .tv{text-align:left}
+ .tin{list-style:none;display:grid;gap:4px;margin:0;padding:0}
+ .tin li{display:flex;align-items:center;gap:var(--size-2);flex-wrap:wrap;background:var(--ink);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;color:var(--bone)}
+ .ttype{color:var(--steel);font-size:11px}
+diff --git a/editor/public/app.js b/editor/public/app.js
+index 6b36f38..db4bd64 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -838,8 +838,11 @@ document.addEventListener('click', async (e) => {
+       return;
+     }
+     if (pAct.dataset.pact === 'del' && p) {
++      // ask the server what the delete would touch before the dialog opens
++      const info = (await api(`/api/projects/${id}/delete-info`))?.body || {};
++      if (info.activeRenders) { S.msg = {kind: 'err', text: L('prj.del.busy')}; render(); return; }
+       askConfirm({
+-        title: L('prj.del.t'), body: L('prj.del.b', {name: p.name}), ok: L('prj.del.ok'), danger: true,
++        title: L('prj.del.t'), body: L('prj.del.b', {name: p.name}) + (info.viewerLink ? ' ' + L('prj.del.viewer') : ''), ok: L('prj.del.ok'), danger: true,
+         run: async () => {
+           const {body} = await api(`/api/projects/${id}`, {}, 'DELETE');
+           if (body?.ok) { S.msg = {kind: 'note', text: L('m.deleted', {name: p.name})}; await refreshState(); }
+diff --git a/editor/public/canvas/canvas.css b/editor/public/canvas/canvas.css
+index 6744179..579ab5f 100644
+--- a/editor/public/canvas/canvas.css
++++ b/editor/public/canvas/canvas.css
+@@ -23,7 +23,7 @@ body.phone #stage{inset:auto;inset-inline-start:50%;inset-block-start:50%;inline
+ .seg button.on{background:var(--tab);color:var(--tab-ink);font-weight:700}
+ #meter{font:600 10px var(--mono);color:var(--steel);letter-spacing:.06em;padding:0 4px;white-space:nowrap}
+ #mcpbtn,#phone,#savebtn{block-size:var(--tap);min-inline-size:var(--tap);padding:0 12px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+-#morebtn{display:none;block-size:var(--tap);min-inline-size:var(--tap);align-items:center;justify-content:center;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;cursor:pointer}
++#morebtn{display:inline-flex;block-size:var(--tap);min-inline-size:var(--tap);align-items:center;justify-content:center;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;cursor:pointer}
+ #mcpbtn b{font:700 10px var(--mono);color:var(--tab)}
+ #mcpbtn:hover,#phone:hover,#savebtn:hover{background:var(--panel)}
+ #go{block-size:36px;padding:0 18px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:15px;cursor:pointer;flex:none}
+@@ -205,8 +205,8 @@ html[dir="rtl"] .node>*{direction:rtl}
+ 
+ /* ---------- mobile ---------- */
+ body.mob #top{gap:4px;padding:0 6px}
+-body.mob .brand small,body.mob #laneseg,body.mob #mseg,body.mob .proj,body.mob #phone,body.mob #mcpbtn{display:none}
+-body.mob #morebtn{display:inline-flex}
++body.mob .brand small,body.mob #laneseg,body.mob #mseg,body.mob .proj{display:none}
++body.mob #phone{display:none}
+ body.mob .seg button{padding:0 4px;font-size:12px;block-size:var(--tap);min-inline-size:0}
+ body.mob .seg{padding:0;gap:0;border-radius:var(--r-pill)}
+ body.mob #mcplamp{padding:0;inline-size:var(--tap);block-size:var(--tap);justify-content:center}
+@@ -224,3 +224,12 @@ body.mob #pill{display:flex}
+ body.sheetopen #pill{display:none}
+ body.mob #strip{block-size:64px}
+ body.mob #toast{inset-block-end:76px}
++
++#backbtn{flex:none;inline-size:var(--tap);block-size:var(--tap);display:grid;place-items:center;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone)}
++[dir=rtl] #backbtn svg{transform:scaleX(-1)}
++body.mob #backbtn{inline-size:var(--tap)}
++#cmenu{position:absolute;inset-block-start:60px;inset-inline-end:8px;z-index:16;min-inline-size:200px;display:grid;padding:6px;border-radius:var(--r-card);background:var(--char);border:1px solid var(--line);box-shadow:var(--shadow-card)}
++#cmenu[hidden]{display:none}
++#cmenu .mi{min-block-size:var(--tap);display:flex;align-items:center;gap:8px;padding:0 12px;border:0;border-radius:10px;background:transparent;color:var(--bone);font-size:14px;text-align:start;cursor:pointer}
++#cmenu .mi:hover{background:var(--panel-2)}
++#cmenu .mi[hidden]{display:none}
+diff --git a/editor/public/canvas/index.html b/editor/public/canvas/index.html
+index 23c52cf..05bdd46 100644
+--- a/editor/public/canvas/index.html
++++ b/editor/public/canvas/index.html
+@@ -7,6 +7,7 @@
+ <div id="poster"></div><div id="glow"></div><div id="scrim"></div>
+ <div id="layer" class="lane-h"><div id="inner"><svg id="wires"></svg><div id="pulse"></div><div id="marquee"></div><div id="picker" class="ui"><b>عقدة جديدة</b></div></div></div>
+ <div id="top" class="ui">
++<a id="backbtn" href="/#/home" aria-label="رجوع"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4 6 10l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+ <div class="brand">مونتاج<small>NODE&nbsp;CANVAS</small></div>
+ <button id="mcplamp" title="حالة اتصال الوكيل" aria-label="حالة الاتصال"></button>
+ <div class="proj" id="projline">...</div>
+@@ -14,12 +15,16 @@
+ <div class="seg" id="stseg"><button data-s="fit" class="on">ملاءمة</button><button data-s="edit">تحرير</button><button data-s="render">رندر</button><button data-s="agent">وكيل</button></div>
+ <div class="seg" id="laneseg"><button data-l="h" class="on">أفقي</button><button data-l="v">رأسي</button></div>
+ <div class="seg" id="mseg"><button data-m="full">كامل</button><button data-m="light">خفيف</button><button data-m="off">إيقاف</button></div>
+-<button id="mcpbtn" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
+-<button id="phone" title="معاينة الهاتف">هاتف</button>
+-<button id="morebtn" title="MCP" aria-label="MCP">...</button>
++<button id="morebtn" title="المزيد" aria-label="المزيد" aria-haspopup="menu" aria-expanded="false">...</button>
+ <button id="savebtn" class="ghost" title="حفظ المشروع">حفظ</button>
+ <button id="go">ولّد</button>
+ </div>
++<div id="cmenu" class="ui" role="menu" hidden>
++<button id="mcpbtn" class="mi" role="menuitem" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
++<button id="phone" class="mi" role="menuitem" title="معاينة الهاتف">هاتف</button>
++<button id="langbtn" class="mi" role="menuitem">English</button>
++<button id="outbtn" class="mi" role="menuitem" hidden>تسجيل الخروج</button>
++</div>
+ <div id="cdlg" class="ui" role="dialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdBody">
+ <div class="scrim" id="cdScrim"></div>
+ <div class="cdbox"><b id="cdTitle">—</b><p id="cdBody">—</p>
+@@ -83,7 +88,7 @@ document.documentElement.lang=LANG;document.documentElement.dir=LANG==='en'?'ltr
+ // every chrome string comes from i18n.js; no hardcoded Arabic in the shell
+ function applyI18n(){
+   const set=(sel,key)=>{const e=document.querySelector(sel);if(e)e.textContent=T(key,e.textContent)};
+-  set('#savebtn','canvas.save');set('#go','canvas.generate');set('#phone','canvas.phone');
++  set('#savebtn','canvas.save');set('#outbtn','menu.logout');set('#langbtn','canvas.langTo');document.querySelector('#backbtn').setAttribute('aria-label',T('canvas.back'));document.querySelector('#morebtn').setAttribute('aria-label',T('menu.more'));set('#go','canvas.generate');set('#phone','canvas.phone');
+   set('#mcpbtn span','canvas.copy');set('#livechip','canvas.live');
+   [['fit','fit'],['edit','edit'],['render','render'],['agent','agent']].forEach(([v,k])=>set('#stseg button[data-s="'+v+'"]','canvas.state.'+k));
+   [['h','h'],['v','v']].forEach(([v,k])=>set('#laneseg button[data-l="'+v+'"]','canvas.lane.'+k));
+@@ -418,6 +423,18 @@ window.fetch=async(...a)=>{
+   if(r.status===401){showToast(T('m.session','انتهت الجلسة. سجّل الدخول تاني.'));setTimeout(()=>{location.href='/login.html'},1400)}
+   return r;
+ };
++
++// top bar "..." menu: MCP copy, phone preview, language, sign out. Closes on outside tap, Esc, or any pick.
++(()=>{const m=$('#cmenu'),b=$('#morebtn');
++const shut=()=>{m.hidden=true;b.setAttribute('aria-expanded','false')};
++b.onclick=e=>{e.stopPropagation();const o=m.hidden;m.hidden=!o;b.setAttribute('aria-expanded',o?'true':'false')};
++document.addEventListener('click',e=>{if(!m.hidden&&!e.target.closest('#cmenu'))shut()});
++document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!m.hidden){shut();b.focus()}});
++m.addEventListener('click',shut);
++$('#langbtn').onclick=()=>{try{localStorage.setItem('montaj.lang',LANG==='en'?'ar':'en')}catch(_){}location.reload()};
++$('#outbtn').onclick=async()=>{try{await fetch('/api/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})}catch(_){}location.href='/login.html'};
++fetch('/api/session').then(r=>r.json()).then(j=>{if(j&&j.ok&&j.auth!=='open')$('#outbtn').hidden=false}).catch(()=>{});
++})();
+ function openMcp(b){$('#mcpsheet').classList.toggle('open',b);document.body.classList.toggle('sheetopen',b);if(b){loadMcp()}}
+ function fitCfg(){const c=$('#mcpcfg');if(!c)return;c.style.height='auto';c.style.height=Math.min(220,c.scrollHeight)+'px'}
+ function mcpDone(msg,warn){const d=$('#mcpdone');if(!d)return;d.textContent=msg;d.classList.toggle('warn',!!warn);d.style.display=''}
+@@ -459,7 +476,7 @@ function renderMcp(){
+   if(calls.length){setLamp(calls[0].status==='ok'?'on':'err')}else setLamp('');
+ }
+ async function mcpPost(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});return {status:r.status,body:await r.json().catch(()=>null)}}
+-$('#mcpbtn').onclick=()=>openMcp(true);$('#morebtn').onclick=()=>openMcp(true);
++$('#mcpbtn').onclick=()=>openMcp(true);
+ lampEl.onclick=()=>openMcp(true);
+ $('#mcpclose').onclick=()=>openMcp(false);
+ $('#mcpX').onclick=()=>openMcp(false);
+diff --git a/editor/public/i18n.js b/editor/public/i18n.js
+index 5b9ff13..f5a65c2 100644
+--- a/editor/public/i18n.js
++++ b/editor/public/i18n.js
+@@ -12,6 +12,8 @@ export const STRINGS = {
+     'canvas.generate': 'ولّد',
+     'canvas.phone': 'هاتف',
+     'canvas.copy': 'نسخ',
++    'canvas.back': 'رجوع للتطبيق',
++    'canvas.langTo': 'English',
+     'canvas.live': 'معاينة مباشرة',
+     'canvas.state.fit': 'ملاءمة',
+     'canvas.state.edit': 'تحرير',
+@@ -240,6 +242,8 @@ export const STRINGS = {
+     'prj.rename.ok': 'احفظ الاسم',
+     'prj.del.t': 'حذف المشروع؟',
+     'prj.del.b': 'المشروع «{name}» هيتشال من الجهاز. مش هينفع ترجّعه.',
++    'prj.del.viewer': 'رابط المشاهدة بتاع المشروع ده هيبطّل يشتغل.',
++    'prj.del.busy': 'المشروع ده عليه رندر في الانتظار أو شغّال. استنى لحد ما يخلص وبعدين احذفه.',
+     'prj.del.ok': 'احذف المشروع',
+     'prj.empty.t': 'مفيش مشاريع لسه',
+     'prj.empty.b': 'أول مشروع بيبدأ بمشهد عنوان ومشهد نص ومشهد ختام، وتقدر تعدّلهم من المحرر.',
+@@ -316,6 +320,8 @@ export const STRINGS = {
+     'canvas.generate': 'Generate',
+     'canvas.phone': 'Phone',
+     'canvas.copy': 'Copy',
++    'canvas.back': 'Back to the app',
++    'canvas.langTo': 'العربية',
+     'canvas.live': 'Live preview',
+     'canvas.state.fit': 'Fit',
+     'canvas.state.edit': 'Edit',
+@@ -543,7 +549,9 @@ export const STRINGS = {
+     'prj.rename.l': 'Name',
+     'prj.rename.ok': 'Save name',
+     'prj.del.t': 'Delete this project?',
+-    'prj.del.b': '"${name}" is removed from this machine. There is no undo.',
++    'prj.del.b': '"{name}" is removed from this machine. There is no undo.',
++    'prj.del.viewer': 'The viewer link for this project will stop working.',
++    'prj.del.busy': 'This project has a render queued or running. Wait for it to finish, then delete.',
+     'prj.del.ok': 'Delete project',
+     'prj.empty.t': 'No projects yet',
+     'prj.empty.b': 'A first project starts with a title, a text and an outro scene, and you edit them in the editor.',
+diff --git a/editor/server.mjs b/editor/server.mjs
+index 7bcdc2e..510cfc3 100644
+--- a/editor/server.mjs
++++ b/editor/server.mjs
+@@ -13,8 +13,9 @@ import {fileURLToPath} from 'node:url';
+ import {spawn} from 'node:child_process';
+ import {createHmac, timingSafeEqual, randomBytes} from 'node:crypto';
+ import {validateTimeline, RATIOS} from '../core/validate.mjs';
++import {removeProject, deleteInfo} from '../core/project-ops.mjs';
+ import {
+-  ROOT, listProjects, readProject, saveProject, deleteProject, duplicateProject,
++  ROOT, MAX_NAME, listProjects, readProject, saveProject, duplicateProject,
+   createTask, listTasks, readTask, workerInfo,
+ } from '../core/store.mjs';
+ import {handleRpc, toolCatalog, toolRegistry, PROTOCOL_VERSION, verifyDownload} from '../core/mcp.mjs';
+@@ -295,7 +296,11 @@ const routes = {
+     const body = await readBody(req);
+     const res = validateTimeline(body.timeline);
+     if (!res.ok) return [422, {ok: false, problems: res.problems}];
+-    const record = saveProject({id: body.id, name: body.name, timeline: body.timeline});
++    let record;
++    try { record = saveProject({id: body.id, name: body.name, timeline: body.timeline}); } catch (e) {
++      if (e?.code === 'NAME_TOO_LONG') return [400, {ok: false, error: {code: 'NAME_TOO_LONG', message: e.message}}];
++      throw e;
++    }
+     return [200, {ok: true, project: {id: record.id, name: record.name, updatedAt: record.updatedAt}, warnings: res.problems}];
+   },
+ 
+@@ -544,13 +549,26 @@ const server = createServer(async (req, res) => {
+     // answers with the new state of the list so the page never guesses
+     if ((m = path.match(/^\/api\/projects\/([\w-]+)$/)) && req.method === 'DELETE') {
+       if (!readProject(m[1])) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
+-      deleteProject(m[1]);
+-      return send(res, 200, {ok: true, projects: listProjects()});
++      try {
++        const r = removeProject(m[1]);
++        return send(res, 200, {ok: true, revokedViewer: r.revokedViewer, projects: listProjects()});
++      } catch (e) {
++        if (e?.code === 'PROJECT_HAS_ACTIVE_RENDER') return send(res, 409, {ok: false, error: {code: e.code, message: e.message}});
++        throw e;
++      }
++    }
++    if ((m = path.match(/^\/api\/projects\/([\w-]+)\/delete-info$/)) && req.method === 'GET') {
++      if (!readProject(m[1])) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
++      return send(res, 200, {ok: true, ...deleteInfo(m[1])});
+     }
+     if ((m = path.match(/^\/api\/projects\/([\w-]+)\/duplicate$/)) && req.method === 'POST') {
+       const src = readProject(m[1]);
+       if (!src) return send(res, 404, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: 'no project with that id'}});
+-      const copy = duplicateProject(m[1]);
++      let copy;
++      try { copy = duplicateProject(m[1]); } catch (e) {
++        if (e?.code === 'NAME_TOO_LONG') return send(res, 400, {ok: false, error: {code: 'NAME_TOO_LONG', message: e.message}});
++        throw e;
++      }
+       return send(res, 200, {ok: true, project: {id: copy.id, name: copy.name, updatedAt: copy.updatedAt}, projects: listProjects()});
+     }
+     if ((m = path.match(/^\/api\/projects\/([\w-]+)\/rename$/)) && req.method === 'POST') {
+@@ -559,6 +577,7 @@ const server = createServer(async (req, res) => {
+       const body = await readBody(req);
+       const name = String(body.name || '').trim();
+       if (!name) return send(res, 400, {ok: false, error: {code: 'NAME_REQUIRED', message: 'a project needs a name'}});
++      if (name.length > MAX_NAME) return send(res, 400, {ok: false, error: {code: 'NAME_TOO_LONG', message: `a project name is at most ${MAX_NAME} characters`}});
+       const saved = saveProject({id: src.id, name, timeline: src.timeline});
+       return send(res, 200, {ok: true, project: {id: saved.id, name: saved.name, updatedAt: saved.updatedAt}, projects: listProjects()});
+     }
+diff --git a/tests/canvas-menu.test.mjs b/tests/canvas-menu.test.mjs
+new file mode 100644
+index 0000000..5cf0ac2
+--- /dev/null
++++ b/tests/canvas-menu.test.mjs
+@@ -0,0 +1,89 @@
++// B: the canvas top bar keeps a back arrow and one "..." menu (MCP copy, phone preview, language,
++// sign out). Real browser, 390 and 360 wide: every control inside the viewport and 44px, the menu
++// closes on Esc and on a pick, each sheet has a 44px close X that works.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {spawn} from 'node:child_process';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++const PORT = 4392;
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++test('canvas: back arrow, "..." menu and sheet close buttons', {timeout: 180000}, async () => {
++  const dir = mkdtempSync(join(tmpdir(), 'rmcp-menu-'));
++  const srv = spawn(process.execPath, ['editor/server.mjs'], {env: {...process.env, PORT: String(PORT), AUTH_MODE: 'open', RMCP_DATA_DIR: dir}, stdio: 'ignore'});
++  let browser;
++  try {
++    for (let i = 0; i < 40; i++) { try { await fetch(`http://127.0.0.1:${PORT}/canvas/`); break; } catch { await sleep(250); } }
++    const {ensureBrowser, openBrowser} = await import('@remotion/renderer');
++    await ensureBrowser();
++    browser = await openBrowser('chrome', {chromiumOptions: {}});
++    const page = await browser.newPage({context: () => null, logLevel: 'error', indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => {}});
++    const box = `(el) => { const q = el.getBoundingClientRect(); return {l: Math.round(q.left), r: Math.round(q.right), t: Math.round(q.top), b: Math.round(q.bottom), w: Math.round(q.width), h: Math.round(q.height)}; }`;
++    for (const w of [390, 360]) {
++      await page.setViewport({width: w, height: 800, deviceScaleFactor: 1});
++      await page.goto({url: `http://127.0.0.1:${PORT}/canvas/`, timeout: 30000});
++      await sleep(2500);
++      const r = await page.evaluate(async (boxSrc) => {
++        const bx = eval(boxSrc);
++        const out = {inner: innerWidth};
++        out.back = bx(document.querySelector('#backbtn'));
++        out.backHref = document.querySelector('#backbtn').getAttribute('href');
++        out.menuHiddenAtStart = document.querySelector('#cmenu').hidden;
++        document.querySelector('#morebtn').click();
++        await new Promise((q) => setTimeout(q, 150));
++        out.open = !document.querySelector('#cmenu').hidden;
++        out.expanded = document.querySelector('#morebtn').getAttribute('aria-expanded');
++        out.items = [...document.querySelectorAll('#cmenu .mi')].filter((e) => e.offsetParent !== null).map((e) => ({id: e.id, ...bx(e)}));
++        out.hiddenIds = [...document.querySelectorAll('#cmenu .mi')].filter((e) => e.offsetParent === null).map((e) => e.id);
++        document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
++        await new Promise((q) => setTimeout(q, 100));
++        out.closedByEsc = document.querySelector('#cmenu').hidden;
++        // pick MCP: menu closes and the sheet opens, its X is 44px and closes it
++        document.querySelector('#morebtn').click();
++        await new Promise((q) => setTimeout(q, 100));
++        document.querySelector('#mcpbtn').click();
++        await new Promise((q) => setTimeout(q, 500));
++        out.menuAfterPick = !document.querySelector('#cmenu').hidden;
++        out.sheetOpen = document.querySelector('#mcpsheet').classList.contains('open');
++        out.mcpX = bx(document.querySelector('#mcpX'));
++        document.querySelector('#mcpX').click();
++        await new Promise((q) => setTimeout(q, 200));
++        out.sheetClosed = !document.querySelector('#mcpsheet').classList.contains('open');
++        return out;
++      }, box);
++      assert.ok(r.back.h >= 44 && r.back.w >= 44, `${w}: back arrow is ${r.back.w}x${r.back.h}`);
++      assert.ok(r.back.l >= 0 && r.back.r <= r.inner, `${w}: back arrow inside the viewport`);
++      assert.equal(r.backHref, '/#/home', `${w}: back goes to the app home`);
++      assert.ok(r.menuHiddenAtStart, `${w}: the menu starts closed`);
++      assert.ok(r.open && r.expanded === 'true', `${w}: "..." opens the menu`);
++      const ids = r.items.map((i) => i.id);
++      assert.ok(ids.includes('mcpbtn') && ids.includes('langbtn'), `${w}: menu has MCP copy and language (${ids})`);
++      assert.ok(r.hiddenIds.includes('phone'), `${w}: phone preview is not offered on a phone`);
++      for (const i of r.items) {
++        assert.ok(i.h >= 44, `${w}: ${i.id} is ${i.h}px high`);
++        assert.ok(i.l >= 0 && i.r <= r.inner && i.t >= 0, `${w}: ${i.id} inside the viewport`);
++      }
++      assert.ok(r.closedByEsc, `${w}: Esc closes the menu`);
++      assert.ok(!r.menuAfterPick && r.sheetOpen, `${w}: picking MCP closes the menu and opens the sheet`);
++      assert.ok(r.mcpX.h >= 44 && r.mcpX.w >= 44, `${w}: the MCP sheet X is ${r.mcpX.w}x${r.mcpX.h}`);
++      assert.ok(r.mcpX.l >= 0 && r.mcpX.r <= r.inner, `${w}: the MCP sheet X is inside the viewport`);
++      assert.ok(r.sheetClosed, `${w}: the X closes the sheet`);
++    }
++    // desktop: phone preview is offered, mode tabs are 44px
++    await page.setViewport({width: 1280, height: 800, deviceScaleFactor: 1});
++    await page.goto({url: `http://127.0.0.1:${PORT}/canvas/`, timeout: 30000});
++    await sleep(2500);
++    const d = await page.evaluate(async () => {
++      document.querySelector('#morebtn').click();
++      await new Promise((q) => setTimeout(q, 150));
++      return {phone: document.querySelector('#phone').offsetParent !== null, tabs: [...document.querySelectorAll('#stseg button')].map((b) => Math.round(b.getBoundingClientRect().height))};
++    });
++    assert.ok(d.phone, 'desktop: phone preview is in the menu');
++    for (const h of d.tabs) assert.ok(h >= 44, `desktop: a mode tab is ${h}px`);
++  } finally {
++    try { await browser?.close({silent: true}); } catch {}
++    srv.kill();
++  }
++});
+diff --git a/tests/confirm.test.mjs b/tests/confirm.test.mjs
+index 98d261f..eb84817 100644
+--- a/tests/confirm.test.mjs
++++ b/tests/confirm.test.mjs
+@@ -106,6 +106,8 @@ test('confirm dialogs: modal, focus on Cancel, Esc cancels, confirm acts', {time
+     await page.goto({url: `${BASE}/canvas/`, timeout: 30000});
+     await sleep(2000);
+     await page.evaluate(() => document.querySelector('#morebtn').click());
++    await sleep(200);
++    await page.evaluate(() => document.querySelector('#mcpbtn').click());
+     await sleep(800);
+     await page.evaluate(() => document.querySelector('#mcpGen').click());
+     for (let i = 0; i < 40; i++) {
+diff --git a/tests/project-guards-mcp.test.mjs b/tests/project-guards-mcp.test.mjs
+new file mode 100644
+index 0000000..4653b64
+--- /dev/null
++++ b/tests/project-guards-mcp.test.mjs
+@@ -0,0 +1,39 @@
++// The MCP tools obey the same project guards as the projects page: name limit, delete refused
++// while a render is active, viewer link revoked on delete.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++process.env.RMCP_DATA_DIR = mkdtempSync(join(tmpdir(), 'rmcp-guard-'));
++const {callTool} = await import('../core/mcp.mjs');
++const {createTask, updateTask, saveProject} = await import('../core/store.mjs');
++const {createViewerLink, viewerStatus} = await import('../core/viewer.mjs');
++const ctx = {scope: 'open', caps: {render: 1e6, write: 1e6, total: 1e6}};
++const tl = {
++  meta: {title: 't', lang: 'ar', dir: 'rtl', fps: 30},
++  theme: {bg1: '#121311', bg2: '#191b1a', accent: '#e05a4b', text: '#d8cbb4', muted: '#6e7370'},
++  scenes: [{id: 's1', type: 'title', durationSec: 3, text: 'x'}],
++};
++
++test('MCP: 121-char names refused, 120 accepted', async () => {
++  const ok = await callTool('projects_import', {project: tl, name: 'a'.repeat(120)}, ctx);
++  assert.ok(!ok.isError, JSON.stringify(ok.body));
++  const bad = await callTool('projects_import', {project: tl, name: 'a'.repeat(121)}, ctx);
++  assert.ok(bad.isError);
++  assert.equal(bad.body.error.code, 'NAME_TOO_LONG');
++});
++
++test('MCP: delete revokes the viewer link and is refused during a render', async () => {
++  const p = saveProject({id: 'pg', name: 'g', timeline: tl});
++  createViewerLink({projectId: p.id});
++  const task = createTask({projectId: p.id, projectName: 'g', timeline: tl, ratio: '16:9'});
++  const busy = await callTool('projects_delete', {projectId: p.id}, ctx);
++  assert.ok(busy.isError);
++  assert.equal(busy.body.error.code, 'PROJECT_HAS_ACTIVE_RENDER');
++  updateTask(task.id, {state: 'done'});
++  const done = await callTool('projects_delete', {projectId: p.id}, ctx);
++  assert.ok(!done.isError, JSON.stringify(done.body));
++  assert.equal(viewerStatus().state, 'revoked');
++});
+diff --git a/tests/projects.test.mjs b/tests/projects.test.mjs
+index 77e75e9..e6c0464 100644
+--- a/tests/projects.test.mjs
++++ b/tests/projects.test.mjs
+@@ -147,3 +147,56 @@ test('projects: rename, duplicate, delete per row, and the empty state', {timeou
+     srv.kill();
+   }
+ });
++
++// A6 gate fixes: name limit, viewer link revoked on delete, delete refused while a render is active.
++test('projects: 120-char name limit, viewer link revoked on delete, active render blocks delete', {timeout: 60000}, async () => {
++  const PORT2 = 4399;
++  const B2 = `http://127.0.0.1:${PORT2}`;
++  const dir = mkdtempSync(join(tmpdir(), 'rmcp-prj2-'));
++  const srv = spawn(process.execPath, ['editor/server.mjs'], {env: {...process.env, PORT: String(PORT2), AUTH_MODE: 'open', RMCP_DATA_DIR: dir}, stdio: 'ignore'});
++  const post = (p, b) => fetch(B2 + p, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(b || {})});
++  try {
++    for (let i = 0; i < 40; i++) { try { await fetch(`${B2}/api/state`); break; } catch { await sleep(250); } }
++    const ok120 = 'ا'.repeat(120);
++    const bad121 = 'ا'.repeat(121);
++    assert.equal((await post('/api/projects', {id: 'pn', name: ok120, timeline: tl('x')})).status, 200, '120 chars accepted on create');
++    const r121 = await post('/api/projects', {id: 'pm', name: bad121, timeline: tl('x')});
++    assert.equal(r121.status, 400);
++    assert.equal((await r121.json()).error.code, 'NAME_TOO_LONG');
++    assert.equal((await post('/api/projects/pn/rename', {name: ok120})).status, 200, '120 chars accepted on rename');
++    const rr = await post('/api/projects/pn/rename', {name: bad121});
++    assert.equal(rr.status, 400);
++    assert.equal((await rr.json()).error.code, 'NAME_TOO_LONG');
++    // duplicating a 120-char name stays inside the limit
++    const dup = await (await post('/api/projects/pn/duplicate')).json();
++    assert.ok(dup.ok && dup.project.name.length <= 120, `copy name is ${dup.project.name.length} chars`);
++
++    // viewer link is revoked when its project is deleted
++    assert.equal((await post('/api/projects', {id: 'pv', name: 'مع رابط', timeline: tl('x')})).status, 200);
++    assert.equal((await post('/api/viewer/link', {projectId: 'pv'})).status, 200);
++    const info = await (await fetch(`${B2}/api/projects/pv/delete-info`)).json();
++    assert.equal(info.viewerLink, true, 'delete-info says a viewer link exists');
++    const del = await (await fetch(`${B2}/api/projects/pv`, {method: 'DELETE'})).json();
++    assert.equal(del.ok, true);
++    assert.equal(del.revokedViewer, true);
++    assert.equal((await (await fetch(`${B2}/api/viewer`)).json()).viewer.state, 'revoked', 'the link is revoked');
++
++    // a queued render blocks the delete: refused with 409, project stays; after it ends, delete works
++    assert.equal((await post('/api/projects', {id: 'pr', name: 'عليه رندر', timeline: tl('x')})).status, 200);
++    process.env.RMCP_DATA_DIR = dir; // the store reads its folder when first imported
++    const {createTask, updateTask} = await import('../core/store.mjs');
++    const task = createTask({projectId: 'pr', projectName: 'عليه رندر', timeline: tl('x'), ratio: '16:9'});
++    assert.equal(task.state, 'queued');
++    assert.equal((await (await fetch(`${B2}/api/projects/pr/delete-info`)).json()).activeRenders, 1);
++    const blocked = await fetch(`${B2}/api/projects/pr`, {method: 'DELETE'});
++    assert.equal(blocked.status, 409, 'delete is refused while a render is queued');
++    assert.equal((await blocked.json()).error.code, 'PROJECT_HAS_ACTIVE_RENDER');
++    assert.equal((await fetch(`${B2}/api/projects/pr`)).status, 200, 'the project is still there');
++    updateTask(task.id, {state: 'running'});
++    assert.equal((await fetch(`${B2}/api/projects/pr`, {method: 'DELETE'})).status, 409, 'and while it runs');
++    updateTask(task.id, {state: 'done'});
++    assert.equal((await fetch(`${B2}/api/projects/pr`, {method: 'DELETE'})).status, 200, 'once the render has ended, delete works');
++  } finally {
++    srv.kill();
++  }
++});
