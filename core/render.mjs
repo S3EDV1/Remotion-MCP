@@ -7,12 +7,38 @@ import {ROOT, taskDir, updateTask} from './store.mjs';
 
 const PROGRESS = /Rendered\s+(\d+)\/(\d+)/;
 
+// One shared promise for the Chrome Headless Shell download. On a machine that has
+// never rendered, two renders starting together both fetch it and one spawns the
+// half-written binary (ETXTBSY). Downloading once, before any render launches,
+// removes that race; later renders reuse the cached shell.
+let browserReady = null;
+function ensureBrowserOnce() {
+  if (!browserReady) {
+    browserReady = import('@remotion/renderer')
+      .then(({ensureBrowser}) => ensureBrowser())
+      .then(() => true)
+      .catch((e) => {
+        browserReady = null;
+        throw e;
+      });
+  }
+  return browserReady;
+}
+
 export function compositionId(ratio) {
   return `Main-${ratio}`;
 }
 
 // Render a task that is already marked running. Resolves with the final task record.
-export function renderTask(task, {onProgress} = {}) {
+export async function renderTask(task, {onProgress} = {}) {
+  // Serialised before the spawn below: see ensureBrowserOnce.
+  try {
+    await ensureBrowserOnce();
+  } catch (e) {
+    // Not fatal on its own: a machine with a browser already configured renders fine.
+    // The render below reports its own failure if there really is no usable browser.
+    console.error('[render] browser preflight failed:', e?.message || e);
+  }
   const dir = taskDir(task.id);
   const propsPath = join(dir, 'props.json');
   const outPath = task.outputPath;
