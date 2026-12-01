@@ -707,3 +707,15 @@ body::after { /* vignette */
 .badge.dispatched { background: linear-gradient(180deg, #3f4f6b, #2b3750); color: #cfdcef; }
 /* mixed Arabic + Latin lines: keep the base direction RTL so they sit at the start */
 .card .s, .set-item .s { direction: rtl; unicode-bidi: isolate; text-align: right; }
+
+/* ---------- language switch ---------- */
+.langseg { display: flex; gap: 6px; }
+.langseg button {
+  flex: 1; padding: 9px 12px; cursor: pointer; font-family: var(--font); font-weight: 700; font-size: 13.5px;
+  color: var(--bone-dim); background: linear-gradient(180deg, #1b1e1a, #151714); border: 1px solid var(--edge); border-radius: 3px;
+}
+.langseg button:hover { color: var(--bone); }
+.langseg button.on {
+  color: #fff; background: linear-gradient(180deg, #c74839, var(--red)); border-color: #7d281e;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 0 12px rgba(224,90,75,.25);
+}

@@ -2,6 +2,8 @@
 // One honest rule everywhere: the UI never says a video exists before the file
 // is on disk, and never queues a render it cannot run.
 
+import {LANGS, t, setLang, initialLang, lang} from './i18n.js';
+
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 // Two back ends, one editor. With no cloud URL saved, every call goes to the
@@ -157,17 +159,17 @@ function consoleBar() {
   const cloudOk = cloud && S.health?.ok;
   const lampCls = cloud ? (cloudOk ? (busy ? 'lamp busy' : 'lamp on') : 'lamp') : w.alive ? (busy ? 'lamp busy' : 'lamp on') : 'lamp';
   const lampTxt = cloud
-    ? (cloudOk ? (busy ? 'السحابة بترندر' : 'متصل بالسحابة') : 'السحابة مش متصلة')
-    : (w.alive ? (busy ? 'العامل بيرندر' : 'العامل متصل') : 'الرندر غير متصل');
+    ? (cloudOk ? (busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
+    : (w.alive ? (busy ? t('lamp.worker.busy') : t('lamp.worker.on')) : t('lamp.worker.off'));
   const on = (r) => (S.route === r ? 'on' : '');
   return `
   <header class="console">
-    <div class="brand">مو<b>ن</b>تاج<span class="brand-sub">FLATBED 35MM</span></div>
+    <div class="brand">${lang() === 'ar' ? 'مو<b>ن</b>تاج' : t('app.name')}<span class="brand-sub">${t('app.sub')}</span></div>
     <nav>
-      <a href="#/editor" class="${on('/editor')}">طاولة المونتاج</a>
-      <a href="#/projects" class="${on('/projects')}">المشاريع</a>
-      <a href="#/tasks" class="${on('/tasks')}">سجل المهام</a>
-      <a href="#/setup" class="${on('/setup')}">الإعداد</a>
+      <a href="#/editor" class="${on('/editor')}">${t('nav.editor')}</a>
+      <a href="#/projects" class="${on('/projects')}">${t('nav.projects')}</a>
+      <a href="#/tasks" class="${on('/tasks')}">${t('nav.tasks')}</a>
+      <a href="#/settings" class="${on('/settings') || on('/setup')}">${t('nav.settings')}</a>
     </nav>
     <div class="spacer"></div>
     <div class="pipeline" title="حالة خط الإنتاج">
@@ -299,7 +301,7 @@ function bench() {
   const sc = S.tl.scenes[S.sel];
   const seg = RATIOS.map((r) => `<button class="${S.ratio === r ? 'on' : ''}" data-ratio="${r}">${RATIO_LABEL[r]}</button>`).join('');
   const tab = S.benchTab || 'scene';
-  const TABS = [['scene', 'المشهد'], ['project', 'المشروع'], ['export', 'التصدير'], ['log', 'السجل'], ['json', 'المخرجات']];
+  const TABS = [['scene', t('tab.scene')], ['project', t('tab.project')], ['export', t('tab.export')], ['log', t('tab.log')], ['json', t('tab.json')]];
   const tabs = TABS.map(([k, l]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('');
 
   const projectPanel = `
@@ -311,8 +313,8 @@ function bench() {
         <div class="field"><label>الاتجاه</label><select data-meta="dir"><option value="rtl" ${S.tl.meta.dir !== 'ltr' ? 'selected' : ''}>يمين لشمال</option><option value="ltr" ${S.tl.meta.dir === 'ltr' ? 'selected' : ''}>شمال ليمين</option></select></div>
       </div>
       <div class="row">
-        <button class="btn ghost small" data-act="save">احفظ المشروع</button>
-        <button class="btn ghost small" data-act="new">مشروع جديد</button>
+        <button class="btn ghost small" data-act="save">${t('btn.save')}</button>
+        <button class="btn ghost small" data-act="new">${t('btn.new')}</button>
       </div>
     </div>`;
 
@@ -331,8 +333,8 @@ function bench() {
         : `<div class="field"><label>النص</label><textarea data-field="text">${esc(sc.text || '')}</textarea></div>
            <div class="field"><label>نص مخصص لمقاس ${RATIO_LABEL[S.ratio]} (اختياري)</label><textarea data-field="textByRatio" placeholder="سيبه فاضي لو نفس النص ينفع">${esc(sc.textByRatio?.[RATIO_KEY[S.ratio]] || '')}</textarea></div>`}
       <div class="row">
-        <button class="btn ghost small" data-act="dup-scene">كرّر المشهد</button>
-        <button class="btn ghost small" data-act="del-scene">احذف المشهد</button>
+        <button class="btn ghost small" data-act="dup-scene">${t('btn.dup')}</button>
+        <button class="btn ghost small" data-act="del-scene">${t('btn.del')}</button>
       </div>
     </div>` : '<div class="plate"><h3>المشهد</h3><p style="font-size:12px;color:var(--bone-dim)">مفيش مشاهد.</p></div>';
 
@@ -340,7 +342,7 @@ function bench() {
     <div class="plate">
       <h3>التصدير</h3>
       <div class="field"><label>المقاس</label><div class="seg">${seg}</div></div>
-      <button class="btn" data-act="export">ولّد الفيديو</button>
+      <button class="btn" data-act="export">${t('btn.render')}</button>
       ${cloudOn()
         ? `<p class="hint">الرندر بيتم على GitHub Actions من المشروع المحفوظ. التشغيل بيتسجل هنا الأول، ولو الريبو مش مضبوط هنقولك إنه ماتبعتش.</p>`
         : S.worker.alive ? '' : '<p class="hint">العامل مش شغال دلوقتي. أول ما تدوس توليد هنحاول نشغّله على الجهاز ده؛ لو مقدرناش هنقولك بصراحة ومش هنعمل مهمة وهمية.</p>'}
@@ -349,7 +351,7 @@ function bench() {
   const logPanel = `
     <div class="plate logplate">
       <h3>سجل التشغيل</h3>
-      ${S.tasks.length ? S.tasks.slice(0, 6).map((t) => `<div class="logrow"><span class="nlamp ${t.state === 'done' ? 'ok' : t.state === 'running' ? 'run' : t.state === 'failed' ? 'bad' : ''}"></span><span class="logt">${esc(t.projectName || t.id)}</span><span class="logs">${STATE_AR[t.state] || t.state}</span></div>`).join('') : '<div class="logrow empty">مفيش تشغيل لسه — أول تصدير هيظهر هنا.</div>'}
+      ${S.tasks.length ? S.tasks.slice(0, 6).map((t) => `<div class="logrow"><span class="nlamp ${t.state === 'done' ? 'ok' : t.state === 'running' ? 'run' : t.state === 'failed' ? 'bad' : ''}"></span><span class="logt">${esc(t.projectName || t.id)}</span><span class="logs">${stateLabel(t.state)}</span></div>`).join('') : '<div class="logrow empty">مفيش تشغيل لسه — أول تصدير هيظهر هنا.</div>'}
     </div>`;
 
   const jsonPanel = `
@@ -410,12 +412,12 @@ function projectsPage() {
     <div class="card runnode">
       <span class="nodechip">PRJ · ${esc(String(p.id).slice(-4))}</span>
       <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes != null ? `${p.scenes} مشاهد` : `${p.runs || 0} تشغيل`} · آخر تعديل ${esc(fmtWhen(p.updatedAt))}</div></div>
-      <button class="btn ghost small" data-open="${p.id}">افتح</button>
+      <button class="btn ghost small" data-open="${p.id}">${t('btn.open')}</button>
     </div>`).join('') : '<div class="card"><div class="grow">مفيش مشاريع محفوظة لسه. ابدأ من طاولة المونتاج واعمل احفظ.</div></div>';
-  return `<div class="page"><h2>المشاريع المحفوظة</h2>${banner()}${list}</div>`;
+  return `<div class="page"><h2>${t('page.projects')}</h2>${banner()}${list}</div>`;
 }
 
-const STATE_AR = {queued: 'في الانتظار', dispatched: 'اتبعت لـ Actions', running: 'بيرندر', done: 'خلص', failed: 'فشل', stopped: 'اتوقف'};
+const stateLabel = (s) => t(`state.${s}`);
 function tasksPage() {
   const w = S.worker;
   const wtxt = cloudOn()
@@ -449,72 +451,85 @@ function tasksPage() {
     <div class="card runnode ${t.state}">
       <span class="nodechip">RUN · ${esc(String(t.id).slice(-4))}</span>
       <div class="grow">
-        <div class="t">${esc(t.projectName || t.id)} <span class="badge ${t.state}">${STATE_AR[t.state] || t.state}</span></div>
+        <div class="t">${esc(t.projectName || t.id)} <span class="badge ${t.state}">${stateLabel(t.state)}</span></div>
         <div class="s">${t.id} · ${RATIO_LABEL[t.ratio] || t.ratio} · ${esc(fmtWhen(t.createdAt))}${t.renderSeconds != null ? ` · رندر في ${t.renderSeconds}ث` : ''}${t.bytes ? ` · ${Math.round(t.bytes / 1024)} ك.ب` : ''}</div>
         ${t.state === 'running' ? `<div class="meter"><i style="width:${t.progress}%"></i></div>` : ''}
         ${t.error ? `<div class="errtext">${esc(t.error.code)}: ${esc(t.error.message)}</div>` : ''}
         ${t.dispatch && t.dispatch !== 'dispatched' && t.state === 'queued' ? `<div class="errtext">${esc(t.dispatch)}</div>` : ''}
       </div>
       ${t.videoUrl ? `<video class="player" controls preload="metadata" src="${t.videoUrl}"></video>` : ''}
-      ${!t.videoUrl && t.hasVideo ? (S.blobs[t.id] ? `<video class="player" controls preload="metadata" src="${S.blobs[t.id]}"></video>` : `<button class="btn ghost small" data-video="${t.id}">شغّل الفيديو</button>`) : ''}
+      ${!t.videoUrl && t.hasVideo ? (S.blobs[t.id] ? `<video class="player" controls preload="metadata" src="${S.blobs[t.id]}"></video>` : `<button class="btn ghost small" data-video="${t.id}">${t('btn.video')}</button>`) : ''}
     </div>`).join('') : '<div class="card"><div class="grow">مفيش مهام لسه.</div></div>';
 
-  return `<div class="page"><h2>سجل المهام</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
+  return `<div class="page"><h2>${t('page.tasks')}</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
 }
 
 // ---------- setup checklist (cloud) ----------
 function connPanel() {
   const h = S.health || {};
   const state = !cloudOn()
-    ? 'حالياً على السيرفر المحلي (npm run editor).'
-    : (h.ok ? `متصل بـ ${esc(S.cloud.url)} · ${h.gate ? 'البوابة مقفولة بكلمة سر' : 'البوابة مفتوحة بدون كلمة سر'}` : `مش قادر أوصل لـ ${esc(S.cloud.url)}`);
+    ? t('settings.onLocal')
+    : (h.ok
+        ? t('settings.connectedTo', {url: S.cloud.url}) + ' · ' + (h.gate ? t('settings.gateLocked') : t('settings.gateOpen'))
+        : t('settings.unreachable', {url: S.cloud.url}));
   return `
     <div class="plate conn">
-      <h3>الاتصال بالسيرفر <span class="nodechip">API</span></h3>
-      <div class="field"><label>عنوان الـ API</label><input type="text" dir="ltr" placeholder="https://your-worker.workers.dev" value="${esc(S.cloudDraft.url)}" data-cloud="url"></div>
-      <div class="field"><label>كلمة السر المشتركة (لو مفعّلة على السيرفر)</label><input type="password" dir="ltr" autocomplete="off" value="${esc(S.cloudDraft.password)}" data-cloud="password"></div>
+      <h3>${t('settings.connection')} <span class="nodechip">API</span></h3>
+      <div class="field"><label>${t('settings.apiUrl')}</label><input type="text" dir="ltr" placeholder="https://your-worker.workers.dev" value="${esc(S.cloudDraft.url)}" data-cloud="url"></div>
+      <div class="field"><label>${t('settings.password')}</label><input type="password" dir="ltr" autocomplete="off" value="${esc(S.cloudDraft.password)}" data-cloud="password"></div>
       <div class="row">
-        <button class="btn small" data-act="cloud-save">اتصل واحفظ</button>
-        <button class="btn ghost small" data-act="cloud-clear">ارجع للسيرفر المحلي</button>
+        <button class="btn small" data-act="cloud-save">${t('btn.connect')}</button>
+        <button class="btn ghost small" data-act="cloud-clear">${t('btn.local')}</button>
       </div>
       <p class="hint">${state}</p>
-      <p class="hint">عنوان السيرفر وكلمة السر بيتحفظوا في المتصفح ده بس، ومش بيتبعتوا لأي مكان غير سيرفرك.</p>
+      <p class="hint">${t('settings.storageNote')}</p>
     </div>`;
 }
 
-function setupPage() {
+function languagePanel() {
+  const seg = LANGS.map((l) => `<button class="${lang() === l.code ? 'on' : ''}" data-lang="${l.code}">${l.label}</button>`).join('');
+  return `
+    <div class="plate">
+      <h3>${t('settings.language')}</h3>
+      <div class="seg langseg">${seg}</div>
+      <p class="hint">${t('settings.language.note')}</p>
+    </div>`;
+}
+
+function settingsPage() {
   const st = S.setup;
   const items = st?.items || [];
   const rows = items.map((it) => `
     <div class="set-item ${it.status}">
       <span class="nlamp ${it.status === 'set' ? 'ok' : it.status === 'missing' ? 'bad' : ''}"></span>
       <div class="grow">
-        <div class="t">${esc(it.label)} ${it.required ? '<span class="badge req">مطلوب</span>' : '<span class="badge opt">اختياري</span>'}</div>
-        <div class="s">${it.status === 'set' ? 'مضبوط' : it.status === 'missing' ? 'ناقص' : 'مش مضبوط (اختياري)'}${it.unlocks ? ` · بيفتح: ${esc(it.unlocks)}` : ''}</div>
-        ${it.status === 'set' ? '' : (it.how ? `<div class="s how">إزاي: ${esc(it.how)}</div>` : '')}
+        <div class="t">${esc(it.label)} ${it.required ? `<span class="badge req">${t('settings.required')}</span>` : `<span class="badge opt">${t('settings.optional')}</span>`}</div>
+        <div class="s">${it.status === 'set' ? t('settings.set') : it.status === 'missing' ? t('settings.missing') : t('settings.optionalOff')}${it.unlocks ? ` · ${t('settings.unlocks')}: ${esc(it.unlocks)}` : ''}</div>
+        ${it.status === 'set' ? '' : (it.how ? `<div class="s how">${t('settings.how')}: ${esc(it.how)}</div>` : '')}
       </div>
     </div>`).join('');
   const body = !cloudOn()
-    ? '<p class="hint">قائمة الإعداد بتتقرأ من السيرفر السحابي. حط عنوان الـ API فوق الأول.</p>'
+    ? `<p class="hint">${t('settings.localOnly')}</p>`
     : st?.error
       ? `<div class="banner err">${esc(st.error)}</div>`
       : st
-        ? `<div class="banner ${st.ready ? 'okb' : 'note'}">${st.ready ? 'كل الحاجات المطلوبة مضبوطة على السيرفر.' : 'فيه حاجات مطلوبة ناقصة: الرندر الحقيقي مش هيشتغل قبل ما تتضبط.'}</div><div class="setup-grid">${rows}</div>`
+        ? `<div class="banner ${st.ready ? 'okb' : 'note'}">${st.ready ? t('settings.ready') : t('settings.notReady')}</div><div class="setup-grid">${rows}</div>`
         : '<p class="hint">بتقرأ حالة الإعداد…</p>';
-  return `<div class="page"><h2>الإعداد</h2>${banner()}${connPanel()}
+  return `<div class="page"><h2>${t('page.settings')}</h2>${banner()}${languagePanel()}${connPanel()}
     <div class="plate">
-      <h3>قائمة الإعداد <span class="json-tag">/api/setup</span></h3>
+      <h3>${t('settings.checklist')} <span class="json-tag">/api/setup</span></h3>
       ${body}
-      ${cloudOn() ? '<button class="btn ghost small" data-act="reload-setup">اقرأ تاني</button>' : ''}
-      <p class="hint">الأرقام دي مقروءة من السيرفر نفسه: الحاجة إما موجودة أو لأ، والقيم نفسها مش بتطلع للمتصفح.</p>
+      ${cloudOn() ? `<button class="btn ghost small" data-act="reload-setup">${t('btn.reload')}</button>` : ''}
+      <p class="hint">${t('settings.checklist.note')}</p>
     </div></div>`;
 }
 
 // ---------- render & events ----------
 function render() {
-  const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : S.route === '/setup' ? setupPage() : editorPage();
+  const settingsRoute = S.route === '/settings' || S.route === '/setup';
+  const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : settingsRoute ? settingsPage() : editorPage();
   $('#app').innerHTML = consoleBar() + page;
-  if (S.route === '/setup' && cloudOn() && !S.setup) loadSetup();
+  if ((S.route === '/settings' || S.route === '/setup') && cloudOn() && !S.setup) loadSetup();
 }
 
 function mutate(fn) { fn(); S.dirty = true; render(); }
@@ -547,6 +562,8 @@ document.addEventListener('click', async (e) => {
     }
     render(); return;
   }
+  const langBtn = e.target.closest('[data-lang]');
+  if (langBtn) { setLang(langBtn.dataset.lang); render(); return; }
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   if (act === 'cloud-save') {
@@ -719,4 +736,5 @@ document.addEventListener('input', (e) => {
 // re-render text-heavy views without losing focus mid-typing
 document.addEventListener('change', () => render());
 
+setLang(initialLang());
 (async () => { await refreshState(); render(); })();
