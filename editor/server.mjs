@@ -1,6 +1,11 @@
 // The editor server: static files + a JSON API over the same core the CLI and
 // MCP use. No framework, no dependencies. The editor never renders by itself and
 // never says a video exists before the file is on disk.
+//
+// Two doors into the API:
+//   - the app gate (password + signed session cookie) for the browser UI
+//   - MCP: POST /mcp with a Bearer token, or the opt-in open path /mcp/o/<64 hex>,
+//     which is the one written and labelled exception to the gate. Both are audited.
 import {createServer} from 'node:http';
 import {readFileSync, existsSync, statSync, createReadStream} from 'node:fs';
 import {join, extname, dirname, resolve} from 'node:path';
@@ -12,6 +17,13 @@ import {
   ROOT, listProjects, readProject, saveProject,
   createTask, listTasks, readTask, workerInfo,
 } from '../core/store.mjs';
+import {handleRpc, toolCatalog, PROTOCOL_VERSION, verifyDownload} from '../core/mcp.mjs';
+import {
+  tokenStatus, createToken, revokeToken, verifyBearer,
+  openStatus, enableOpen, disableOpen, rotateOpen, verifyOpenPath,
+  usage, readAudit, OPEN_CAPS,
+} from '../core/mcp-auth.mjs';
+import {receiveUpload, readAsset, MAX_ASSET_BYTES} from '../core/assets.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, 'public');
@@ -27,6 +39,7 @@ if (AUTH_MODE !== 'open' && !APP_PASSWORD) {
 }
 const COOKIE = 'mj_session';
 const SESSION_SECRET = process.env.SESSION_SECRET || randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // a session older than seven days is not a session
 const sign = (v) => createHmac('sha256', SESSION_SECRET).update(v).digest('hex');
 const issueSession = () => { const t = Date.now().toString(36); return t + '.' + sign(t); };
 function validSession(c) {
@@ -34,8 +47,49 @@ function validSession(c) {
   const [t, sig] = String(c).split('.');
   if (!t || !sig) return false;
   const want = sign(t);
-  try { return sig.length === want.length && timingSafeEqual(Buffer.from(sig), Buffer.from(want)); } catch (_) { return false; }
+  let same = false;
+  try { same = sig.length === want.length && timingSafeEqual(Buffer.from(sig), Buffer.from(want)); } catch (_) { return false; }
+  if (!same) return false;
+  // the timestamp is inside the cookie, so an old session is refused even though its
+  // signature is still valid
+  const issued = parseInt(t, 36);
+  if (!Number.isFinite(issued)) return false;
+  const age = Date.now() - issued;
+  return age >= 0 && age <= SESSION_TTL_MS;
 }
+
+function isHttps(req) {
+  if (req.socket && req.socket.encrypted) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function sessionCookie(req, value, maxAgeSec) {
+  const parts = [`${COOKIE}=${value}`, 'HttpOnly', 'SameSite=Lax', 'Path=/', `Max-Age=${maxAgeSec}`];
+  if (isHttps(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+// login throttle: five failures per ten minutes per address, then 429 with Retry-After
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILS = 5;
+const loginFails = new Map();
+const ipOf = (req) => (String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || 'unknown';
+function loginBlocked(ip) {
+  const rec = loginFails.get(ip);
+  if (!rec) return null;
+  const now = Date.now();
+  rec.times = rec.times.filter((t) => now - t < LOGIN_WINDOW_MS);
+  if (rec.times.length < LOGIN_MAX_FAILS) return null;
+  const retryMs = LOGIN_WINDOW_MS - (now - rec.times[0]);
+  return {retryAfter: Math.max(1, Math.ceil(retryMs / 1000))};
+}
+function noteLoginFailure(ip) {
+  const rec = loginFails.get(ip) || {times: []};
+  rec.times.push(Date.now());
+  loginFails.set(ip, rec);
+}
+const clearLoginFailures = (ip) => loginFails.delete(ip);
 function cookies(req) {
   const out = {};
   (req.headers.cookie || '').split(';').forEach((part) => {
@@ -47,8 +101,22 @@ function cookies(req) {
 const authed = (req) => AUTH_MODE === 'open' || validSession(cookies(req)[COOKIE]);
 function passwordOk(given) {
   if (typeof given !== 'string' || !given) return false;
-  const a = Buffer.from(given), b = Buffer.from(APP_PASSWORD);
-  return a.length === b.length && timingSafeEqual(a, b);
+  // HMAC both sides first, so the comparison never leaks the password length
+  const a = createHmac('sha256', SESSION_SECRET).update(given).digest();
+  const b = createHmac('sha256', SESSION_SECRET).update(APP_PASSWORD).digest();
+  return timingSafeEqual(a, b);
+}
+
+// Origin must match Host on POST API routes: a form on another site cannot post here
+function sameHostOk(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    return u.host === String(req.headers.host || '');
+  } catch {
+    return false;
+  }
 }
 function sendCookie(res, code, body, cookie) {
   res.writeHead(code, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': cookie});
@@ -67,6 +135,20 @@ function readBody(req) {
     let s = '';
     req.on('data', (c) => { s += c; if (s.length > 4e6) req.destroy(); });
     req.on('end', () => { try { res2(s ? JSON.parse(s) : {}); } catch (e) { rej(e); } });
+    req.on('error', rej);
+  });
+}
+
+function readRaw(req, limit) {
+  return new Promise((res2, rej) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { req.destroy(); rej(new Error('too large')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => res2(Buffer.concat(chunks)));
     req.on('error', rej);
   });
 }
@@ -95,14 +177,75 @@ function ensureWorker() {
   }
 }
 
+// ---- MCP transport. POST only, JSON-RPC 2.0, no session: every call is
+// authenticated by its Bearer token, or by the opt-in open path.
+const MCP_ALLOWED_ORIGINS = (process.env.MCP_ALLOWED_ORIGINS || 'https://chatgpt.com,https://chat.openai.com,https://claude.ai,https://claude.com')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+
+function originOk(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // server to server clients send no Origin
+  return MCP_ALLOWED_ORIGINS.includes(origin);
+}
+
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  const h = {'cache-control': 'no-store'};
+  if (origin && MCP_ALLOWED_ORIGINS.includes(origin)) {
+    h['access-control-allow-origin'] = origin;
+    h['access-control-allow-headers'] = 'authorization, content-type, mcp-protocol-version';
+    h['access-control-allow-methods'] = 'POST, OPTIONS';
+    h['vary'] = 'origin';
+  }
+  return h;
+}
+
+async function mcpPost(req, res, ctx) {
+  if (!originOk(req)) {
+    return send(res, 403, {ok: false, error: {code: 'ORIGIN_NOT_ALLOWED', message: 'this Origin is not on the allow list'}});
+  }
+  let msg;
+  try { msg = await readBody(req); } catch (e) {
+    res.writeHead(400, {'content-type': 'application/json; charset=utf-8', ...corsHeaders(req)});
+    return res.end(JSON.stringify({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'parse error'}}));
+  }
+  const out = await handleRpc(msg, ctx);
+  const headers = {'content-type': 'application/json; charset=utf-8', ...corsHeaders(req)};
+  if (!out) { res.writeHead(202, headers); return res.end(); }
+  res.writeHead(200, headers);
+  return res.end(JSON.stringify(out));
+}
+
+function mcpStatus() {
+  return {
+    ok: true,
+    endpoint: '/mcp',
+    protocolVersion: PROTOCOL_VERSION,
+    tools: toolCatalog().length,
+    token: tokenStatus(),
+    open: openStatus(),
+    caps: OPEN_CAPS,
+    usage: usage(),
+    recent: readAudit({limit: 10}),
+  };
+}
+
 const routes = {
   'POST /api/login': async (req) => {
+    const ip = ipOf(req);
+    const blocked = loginBlocked(ip);
+    if (blocked) {
+      return {__raw: true, code: 429, headers: {'retry-after': String(blocked.retryAfter)}, body: {ok: false, error: {code: 'TOO_MANY_ATTEMPTS', message: `too many wrong passwords; try again in ${blocked.retryAfter} seconds`, retryAfter: blocked.retryAfter}}};
+    }
     const body = await readBody(req);
-    if (!passwordOk(body.password)) return [401, {ok: false, error: {code: 'BAD_PASSWORD', message: 'wrong password'}}];
-    const value = issueSession();
-    return {__cookie: `${COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`, ok: true};
+    if (!passwordOk(body.password)) {
+      noteLoginFailure(ip);
+      return [401, {ok: false, error: {code: 'BAD_PASSWORD', message: 'wrong password'}}];
+    }
+    clearLoginFailures(ip);
+    return {__cookie: sessionCookie(req, issueSession(), 604800), ok: true};
   },
-  'POST /api/logout': () => ({__cookie: `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`, ok: true}),
+  'POST /api/logout': (req) => ({__cookie: sessionCookie(req, '', 0), ok: true}),
   'GET /api/session': (req) => ({ok: true, auth: AUTH_MODE, signedIn: authed(req)}),
   'GET /api/state': () => ({
     worker: workerInfo(),
@@ -136,6 +279,37 @@ const routes = {
     const task = createTask({projectId: body.projectId ?? null, projectName: body.name ?? timeline?.meta?.title, timeline, ratio});
     return [200, {ok: true, task: taskPublic(readTask(task.id)), worker}];
   },
+
+  // ---- MCP settings (session-gated, same door as the rest of the editor UI)
+  'GET /api/mcp': () => mcpStatus(),
+  'POST /api/mcp/token': () => {
+    const {token, record} = createToken({});
+    return {
+      ok: true,
+      token,
+      tokenId: record.id,
+      scopes: record.scopes,
+      expiresAt: record.expiresAt,
+      shownOnce: 'this is the only time the token is shown; the server keeps only its hash',
+    };
+  },
+  'POST /api/mcp/token/revoke': () => ({ok: true, ...revokeToken(), token: tokenStatus()}),
+  'POST /api/mcp/open/enable': async (req) => {
+    const body = await readBody(req).catch(() => ({}));
+    const caps = {};
+    for (const k of ['write', 'render', 'total']) {
+      if (body?.[k] != null && Number.isFinite(Number(body[k]))) caps[k] = Math.max(1, Number(body[k]));
+    }
+    const {path, record} = enableOpen({caps});
+    return {ok: true, path, pathShownOnce: 'this is the only time the open path is shown', caps: record.caps, open: openStatus()};
+  },
+  'POST /api/mcp/open/disable': () => ({ok: true, ...disableOpen(), open: openStatus()}),
+  'POST /api/mcp/open/rotate': () => {
+    const r = rotateOpen();
+    if (!r.ok) return [409, {ok: false, error: r.error}];
+    return {ok: true, path: r.path, pathShownOnce: 'this is the only time the new open path is shown', open: openStatus()};
+  },
+  'GET /api/mcp/audit': () => ({ok: true, calls: readAudit({limit: 10})}),
 };
 
 const server = createServer(async (req, res) => {
@@ -143,6 +317,63 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
   try {
     const key = `${req.method} ${path}`;
+
+    // ---- MCP endpoints. Deliberately before the app gate: they carry their own auth.
+    if (path === '/mcp' || path.startsWith('/mcp/')) {
+      if (req.method === 'OPTIONS') {
+        if (!originOk(req)) return send(res, 403, {ok: false, error: {code: 'ORIGIN_NOT_ALLOWED', message: 'this Origin is not on the allow list'}});
+        res.writeHead(204, corsHeaders(req));
+        return res.end();
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405, {'allow': 'POST', 'content-type': 'application/json; charset=utf-8'});
+        return res.end(JSON.stringify({ok: false, error: {code: 'METHOD_NOT_ALLOWED', message: 'MCP is POST only in this build'}}));
+      }
+      if (path === '/mcp') {
+        const who = verifyBearer(req.headers.authorization);
+        if (!who.ok) {
+          res.writeHead(401, {'content-type': 'application/json; charset=utf-8', 'www-authenticate': 'Bearer', ...corsHeaders(req)});
+          return res.end(JSON.stringify({ok: false, error: {code: who.code, message: who.message}}));
+        }
+        return mcpPost(req, res, {scope: 'bearer', tokenId: who.tokenId, scopes: who.scopes});
+      }
+      const m = path.match(/^\/mcp\/o\/([0-9a-f]{16,128})$/);
+      if (!m) return send(res, 404, {ok: false, error: {code: 'NOT_FOUND', message: 'no such MCP endpoint'}});
+      const who = verifyOpenPath(m[1]);
+      if (!who.ok) {
+        res.writeHead(401, {'content-type': 'application/json; charset=utf-8', ...corsHeaders(req)});
+        return res.end(JSON.stringify({ok: false, error: {code: who.code, message: who.message}}));
+      }
+      return mcpPost(req, res, {scope: 'open', caps: who.caps});
+    }
+
+    // ---- signed download for MCP clients (no session: the signature is the auth)
+    let m;
+    if ((m = path.match(/^\/api\/mcp\/file\/([\w-]+)$/)) && req.method === 'GET') {
+      const t = readTask(m[1]);
+      if (!verifyDownload(m[1], url.searchParams.get('exp'), url.searchParams.get('sig'))) {
+        return send(res, 403, {ok: false, error: {code: 'LINK_BAD', message: 'this download link is wrong or expired'}});
+      }
+      if (!t || t.state !== 'done' || !existsSync(t.outputPath)) return send(res, 404, {ok: false, error: {code: 'NO_FILE'}});
+      res.writeHead(200, {'content-type': 'video/mp4', 'content-length': statSync(t.outputPath).size, 'cache-control': 'no-store'});
+      return createReadStream(t.outputPath).pipe(res);
+    }
+
+    // ---- asset upload endpoint: the upload token is the auth, not the session
+    if ((m = path.match(/^\/api\/assets\/upload\/([\w-]+)$/)) && (req.method === 'PUT' || req.method === 'POST')) {
+      let buf;
+      try { buf = await readRaw(req, MAX_ASSET_BYTES + 1); } catch (e) {
+        return send(res, 413, {ok: false, error: {code: 'ASSET_TOO_LARGE', message: `the limit is ${MAX_ASSET_BYTES} bytes`}});
+      }
+      const out = receiveUpload(m[1], url.searchParams.get('token'), buf);
+      if (!out.ok) return send(res, 400, {ok: false, error: out.error});
+      return send(res, 200, out);
+    }
+
+    // an Origin that is not this host cannot post to the API
+    if (req.method === 'POST' && path.startsWith('/api/') && !sameHostOk(req)) {
+      return send(res, 403, {ok: false, error: {code: 'ORIGIN_MISMATCH', message: 'the Origin header does not match this host'}});
+    }
     // gate: every API route except login/logout/session needs a session
     if (path.startsWith('/api/') && !['/api/login', '/api/logout', '/api/session'].includes(path) && !authed(req)) {
       return send(res, 401, {ok: false, error: {code: 'AUTH_REQUIRED', message: 'sign in first'}});
@@ -150,6 +381,10 @@ const server = createServer(async (req, res) => {
     if (routes[key]) {
       const out = await routes[key](req);
       if (out && out.__cookie) return sendCookie(res, 200, out, out.__cookie);
+      if (out && out.__raw) {
+        res.writeHead(out.code, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(out.headers || {})});
+        return res.end(JSON.stringify(out.body));
+      }
       if (Array.isArray(out)) return send(res, out[0], out[1]);
       return send(res, 200, out);
     }
@@ -158,7 +393,6 @@ const server = createServer(async (req, res) => {
       res.writeHead(302, {location: '/login.html', 'cache-control': 'no-store'});
       return res.end();
     }
-    let m;
     if ((m = path.match(/^\/api\/projects\/([\w-]+)$/)) && req.method === 'GET') {
       const p = readProject(m[1]);
       return p ? send(res, 200, {ok: true, project: p}) : send(res, 404, {ok: false, error: {code: 'NOT_FOUND'}});
@@ -172,6 +406,12 @@ const server = createServer(async (req, res) => {
       if (!t || t.state !== 'done' || !existsSync(t.outputPath)) return send(res, 404, {ok: false, error: {code: 'NO_FILE', message: 'no finished file for this task'}});
       res.writeHead(200, {'content-type': 'video/mp4', 'content-length': statSync(t.outputPath).size});
       return createReadStream(t.outputPath).pipe(res);
+    }
+    if ((m = path.match(/^\/api\/assets\/([\w-]+)$/)) && req.method === 'GET') {
+      const a = readAsset(m[1]);
+      if (!a) return send(res, 404, {ok: false, error: {code: 'NOT_FOUND'}});
+      res.writeHead(200, {'content-type': a.mime, 'content-length': statSync(a.path).size});
+      return createReadStream(a.path).pipe(res);
     }
     // static
     const rel = path === '/' ? 'index.html' : path.slice(1);

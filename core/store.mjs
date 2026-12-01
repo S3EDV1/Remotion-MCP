@@ -137,3 +137,16 @@ export function writeWorkerInfo(patch) {
   const cur = readJson(WORKER_FILE, {});
   atomicWriteJson(WORKER_FILE, {...cur, ...patch, heartbeat: new Date().toISOString()});
 }
+
+export function deleteProject(id) {
+  const file = projectFile(id);
+  if (!existsSync(file)) return false;
+  rmSync(file, {force: true});
+  return true;
+}
+
+export function duplicateProject(id, name) {
+  const src = readProject(id);
+  if (!src) return null;
+  return saveProject({name: name || `${src.name} (copy)`, timeline: structuredClone(src.timeline)});
+}

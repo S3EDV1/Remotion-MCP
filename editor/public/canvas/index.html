@@ -193,6 +193,19 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 #iprev .wave i{flex:1;background:rgba(216,203,180,.75);border-radius:1px}
 #iprev .frame16{width:100%;height:100%;border-radius:4px;background:#0f100f;box-shadow:inset 0 0 0 1px rgba(110,115,112,.35);display:grid;place-items:center;font:600 9px var(--mono);color:var(--steel);letter-spacing:.14em}
 #iprev .txt{font-size:12px;color:var(--bone);line-height:1.5;width:100%}
+
+/* MCP sheet: real state, not a mockup. Shared tokens only. */
+#mcpsheet{max-height:calc(100% - 32px);overflow-y:auto;overscroll-behavior:contain}
+#mcpsheet .kv{font:600 11px var(--mono);color:var(--bone);line-height:1.7;word-break:break-word}
+#mcpsheet .kv.ok{color:var(--lamp)}
+#mcpsheet .kv.off{color:var(--steel)}
+.warnbox{background:rgba(178,58,46,.14);box-shadow:inset 0 0 0 1px rgba(178,58,46,.55);color:var(--lit);font:600 11px/1.7 var(--ui);padding:9px 10px;border-radius:8px}
+#mcpCalls{display:grid;gap:3px;font:600 10px var(--mono);color:var(--steel);max-height:96px;overflow-y:auto}
+#mcpCalls .c{display:flex;gap:6px;align-items:center}
+#mcpCalls .c i{width:5px;height:5px;border-radius:50%;background:var(--lit);flex:none;font-style:normal}
+#mcpCalls .c.bad i{background:var(--oxide)}
+#mcpsheet .row{display:flex;gap:8px;flex-wrap:wrap}
+#mcpsheet .row .btn{flex:1;min-height:44px}
 </style></head><body>
 <div id="stage">
 <canvas id="gl"></canvas><div id="poster"></div><div id="glow"></div><div id="scrim"></div>
@@ -214,23 +227,24 @@ body.phone #phone{color:var(--lamp);box-shadow:inset 0 0 0 1.5px var(--lamp)}
 <div id="toast" class="ui"></div>
 <div id="mcpsheet" class="ui">
 <button class="sheeth" id="mcpdrag" aria-label="سحب"></button>
-<div class="ih"><b>ربط الوكيل · MCP</b><span class="chip">عند الإنشاء</span></div>
-<div class="st">نقطة النهاية</div>
-<div class="endpoint" id="mcpurl">https://montaj-mockups.yassen3mk2004.workers.dev/mcp</div>
-<div class="st">الإعداد الجاهز — يُعرض مرة واحدة الآن</div>
-<textarea class="cfg" id="mcpcfg" readonly rows="12">{
-  "mcpServers": {
-    "montaj": {
-      "url": "https://montaj-mockups.yassen3mk2004.workers.dev/mcp",
-      "headers": {
-        "Authorization": "Bearer <generated-at-creation>"
-      }
-    }
-  }
-}</textarea>
+<div class="ih"><b id="mcpTitle">ربط الوكيل · MCP</b><span class="chip" id="mcpChip">—</span></div>
+<div class="st" id="mcpL1">نقطة النهاية</div>
+<div class="endpoint" id="mcpurl">—</div>
+<div class="st" id="mcpL2">التوكن</div>
+<div class="kv off" id="mcpTokState">—</div>
+<div class="row"><button class="btn" id="mcpGen">توليد توكن</button><button class="btn g" id="mcpRevoke">إلغاء التوكن</button></div>
+<div class="st" id="mcpL3">الإعداد الجاهز</div>
+<textarea class="cfg" id="mcpcfg" readonly rows="8"></textarea>
 <div class="row"><button class="btn" id="mcpcopy">نسخ الإعداد</button><button class="btn g" id="mcpclose">إغلاق</button></div>
 <div id="mcpdone" style="display:none"></div>
-<div class="st">لا يُخزَّن الرمز نفسه لدينا، بل بصمته فقط. بعد الإغلاق: «توليد رمز جديد» يلغي هذا الرمز فورًا.</div>
+<div class="st" id="mcpL4">الوضع المفتوح · لعميل ما بيبعتش توكن</div>
+<div class="warnbox" id="mcpWarn" style="display:none">تحذير: الوضع المفتوح مفتوح دلوقتي. أي حد يعرف الرابط ده يقدر ينده الأدوات. الكتابة والرندر عليهم حد يومي، والقراءة مفتوحة.</div>
+<div class="kv off" id="mcpOpenState">—</div>
+<div class="row"><button class="btn" id="mcpOpenOn">فتح الوضع المفتوح</button><button class="btn g" id="mcpOpenOff">إيقاف فوري</button><button class="btn g" id="mcpRotate">غيّر المسار</button></div>
+<div class="endpoint" id="mcpOpenPath" style="display:none"></div>
+<div class="st" id="mcpL5">آخر النداءات</div>
+<div id="mcpCalls"></div>
+<div class="note" id="mcpFoot">الرمز والمسار بيتخزنوا كبصمة بس، وبيتعرضوا مرة واحدة وقت الإنشاء. إلغاء الرمز بيقطع أي عميل فورًا.</div>
 </div>
 <div id="insp" class="ui">
 <button class="sheeth" id="sheet" aria-label="سحب اللوحة"></button>
@@ -271,12 +285,14 @@ function applyI18n(){
   set('#fstype label','canvas.field.sceneType');set('#fsrc label','canvas.field.source');
   set('#fvoice label','canvas.field.voice');set('#flic label','canvas.field.licence');
   set('#srcseg button[data-v="upload"]','canvas.source.upload');set('#srcseg button[data-v="tts"]','canvas.source.tts');
-  set('#mcpsheet .ih b','canvas.mcp.title');set('#mcpsheet .chip','canvas.mcp.chip');
+  set('#mcpTitle','canvas.mcp.title');set('#mcpChip','canvas.mcp.chip');
   set('#mcpcopy','canvas.mcp.copy');set('#mcpclose','canvas.mcp.close');
+  set('#mcpL1','canvas.mcp.endpoint');set('#mcpL2','canvas.mcp.tokLabel');
+  set('#mcpL3','canvas.mcp.hint');set('#mcpL4','canvas.mcp.openLabel');set('#mcpL5','canvas.mcp.calls');
+  set('#mcpGen','canvas.mcp.gen');set('#mcpRevoke','canvas.mcp.revoke');
+  set('#mcpOpenOn','canvas.mcp.openOn');set('#mcpOpenOff','canvas.mcp.kill');set('#mcpRotate','canvas.mcp.rotate');
+  set('#mcpFoot','canvas.mcp.foot');set('#mcpWarn','canvas.mcp.warn');
   set('#mtitle','canvas.monitor');set('#picker b','canvas.picker');
-  const sts=document.querySelectorAll('#mcpsheet .st');
-  if(sts[0])sts[0].textContent=T('canvas.mcp.endpoint',sts[0].textContent);
-  if(sts[1])sts[1].textContent=T('canvas.mcp.hint',sts[1].textContent);
   const dur=document.querySelector('#irange')&&document.querySelector('#irange').previousElementSibling;
   if(dur&&dur.firstChild)dur.firstChild.textContent=T('canvas.field.duration','المدة')+': ';
   const prev=document.querySelector('#iprev')&&document.querySelector('#iprev').previousElementSibling;
@@ -614,17 +630,62 @@ $$('#stseg button').forEach(b=>b.onclick=()=>setState(b.dataset.s));
 $$('#laneseg button').forEach(b=>b.onclick=()=>setLane(b.dataset.l));
 $$('#mseg button').forEach(b=>b.onclick=()=>setMotion(b.dataset.m));
 $('#phone').onclick=()=>{B.classList.toggle('phone');syncMob();center(zoom)};
-// ---- MCP chrome
-let mcpConn=false,toastT=0;
+// ---- MCP chrome (real state from /api/mcp, never a placeholder token)
+const MCP={state:null,token:null,openPath:null};
 const lampEl=$('#mcplamp'),toastEl=$('#toast');
 function setLamp(s){lampEl.className=s||''}
 function showToast(t){toastEl.textContent=t;toastEl.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('show'),2600)}
-function openMcp(b){$('#mcpsheet').classList.toggle('open',b);if(b){fitCfg();$('#mcpdone').style.display='none'}}
+let toastT=0;
+function openMcp(b){$('#mcpsheet').classList.toggle('open',b);if(b){loadMcp()}}
+function fitCfg(){const c=$('#mcpcfg');if(!c)return;c.style.height='auto';c.style.height=Math.min(220,c.scrollHeight)+'px'}
+function mcpDone(msg,warn){const d=$('#mcpdone');if(!d)return;d.textContent=msg;d.classList.toggle('warn',!!warn);d.style.display=''}
+const mcpEndpoint=()=>location.origin+'/mcp';
+function cfgText(url,tok){return JSON.stringify({mcpServers:{montaj:{url,headers:{Authorization:'Bearer '+(tok||'<التوكن>')}}}},null,2)}
+async function loadMcp(){
+  try{const r=await fetch('/api/mcp',{cache:'no-store'});if(!r.ok)throw 0;MCP.state=await r.json()}catch(_){MCP.state=null}
+  renderMcp();
+}
+function renderMcp(){
+  const st=MCP.state;$('#mcpurl').textContent=mcpEndpoint();
+  const t=st&&st.token?st.token:null;
+  const tokEl=$('#mcpTokState');
+  if(!t||!t.exists){tokEl.className='kv off';tokEl.textContent='لم يُنشأ بعد'}
+  else if(t.state==='revoked'){tokEl.className='kv off';tokEl.textContent='اتلغى — ولّد واحد جديد'}
+  else if(t.state==='expired'){tokEl.className='kv off';tokEl.textContent='انتهت صلاحيته'}
+  else {tokEl.className='kv ok';tokEl.textContent='شغّال · اتستخدم آخر مرة: '+(t.lastUsedAt?new Date(t.lastUsedAt).toLocaleString('ar-EG'):'لسه')}
+  $('#mcpcfg').value=cfgText(mcpEndpoint(),MCP.token);
+  fitCfg();
+  const o=st&&st.open?st.open:null;
+  const openOn=!!(o&&o.enabled);
+  $('#mcpWarn').style.display=openOn?'':'none';
+  $('#mcpOpenState').className='kv '+(openOn?'ok':'off');
+  $('#mcpOpenState').textContent=openOn?'مفتوح · اتستخدم آخر مرة: '+(o.lastUsedAt?new Date(o.lastUsedAt).toLocaleString('ar-EG'):'لسه'):'مقفول';
+  if(MCP.openPath){$('#mcpOpenPath').style.display='';$('#mcpOpenPath').textContent=location.origin+'/mcp/o/'+MCP.openPath}
+  else if(openOn){$('#mcpOpenPath').style.display='';$('#mcpOpenPath').textContent='المسار اتغيّر أو اتقفل — ولّده من جديد لو محتاجه'}
+  else $('#mcpOpenPath').style.display='none';
+  const calls=(st&&st.recent)||[];const box=$('#mcpCalls');
+  box.innerHTML=calls.length?'':'<div class="c empty">مفيش نداءات لسه</div>';
+  calls.slice(0,6).forEach(c=>{const d=document.createElement('div');d.className='c'+(c.status==='ok'?'':' bad');
+    d.innerHTML='<i></i><span>'+c.tool+'</span><span>'+new Date(c.ts).toLocaleTimeString('ar-EG')+'</span><span>'+(c.status==='ok'?'تم':'خطأ')+'</span>';box.appendChild(d)});
+  if(calls.length){setLamp(calls[0].status==='ok'?'on':'err')}else setLamp('');
+}
+async function mcpPost(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});return {status:r.status,body:await r.json().catch(()=>null)}}
 $('#mcpbtn').onclick=()=>openMcp(true);
 lampEl.onclick=()=>openMcp(true);
 $('#mcpclose').onclick=()=>openMcp(false);
-function fitCfg(){const c=$('#mcpcfg');if(!c)return;c.style.height='auto';c.style.height=c.scrollHeight+'px'}
-function mcpDone(msg,warn){const d=$('#mcpdone');if(!d)return;d.textContent=msg;d.classList.toggle('warn',!!warn);d.style.display=''}
+$('#mcpGen').onclick=async()=>{const r=await mcpPost('/api/mcp/token');
+  if(r.body&&r.body.ok){MCP.token=r.body.token;await loadMcp();mcpDone('التوكن اتولّد وظهر هنا مرة واحدة. انسخ الإعداد دلوقتي — بعد كده مش هيظهر تاني.',false);showToast('تم توليد التوكن')}
+  else mcpDone('مقدرتش أولّد توكن',true)};
+$('#mcpRevoke').onclick=async()=>{const r=await mcpPost('/api/mcp/token/revoke');
+  if(r.body&&r.body.ok){MCP.token=null;await loadMcp();mcpDone('التوكن اتلغى — أي عميل بيستخدمه اتقطع فورًا',false)}else mcpDone('مقدرتش ألغي التوكن',true)};
+$('#mcpOpenOn').onclick=async()=>{const r=await mcpPost('/api/mcp/open/enable',{});
+  if(r.body&&r.body.ok){MCP.openPath=r.body.path;await loadMcp();mcpDone('الوضع المفتوح اتفتح. الرابط ظاهر تحت مرة واحدة — أي حد يعرفه يقدر ينده الأدوات.',true);showToast('الوضع المفتوح اتفتح')}
+  else mcpDone('مقدرتش أفتح الوضع المفتوح',true)};
+$('#mcpOpenOff').onclick=async()=>{const r=await mcpPost('/api/mcp/open/disable');
+  if(r.body&&r.body.ok){MCP.openPath=null;await loadMcp();mcpDone('الوضع المفتوح اتقفل فورًا',false)}else mcpDone('مقدرتش أقفل الوضع المفتوح',true)};
+$('#mcpRotate').onclick=async()=>{const r=await mcpPost('/api/mcp/open/rotate');
+  if(r.body&&r.body.ok){MCP.openPath=r.body.path;await loadMcp();mcpDone('المسار اتغيّر. القديم بطل شغال.',false);showToast('تم تغيير المسار')}
+  else mcpDone('غيّر المسار بيحتاج الوضع المفتوح يبقى مفتوح',true)};
 $('#mcpcopy').onclick=async()=>{const c=$('#mcpcfg'),t=c.value;let ok=false;
 try{await navigator.clipboard.writeText(t);ok=true}catch(_){ok=false}
 fitCfg();
@@ -633,6 +694,7 @@ else{c.focus();try{c.setSelectionRange(0,t.length)}catch(_){}mcpDone('النسخ
 (()=>{const h=$('#mcpdrag');let y0=0,on=false;
 h.addEventListener('pointerdown',e=>{on=true;y0=e.clientY;try{h.setPointerCapture(e.pointerId)}catch(_){}});
 h.addEventListener('pointerup',e=>{if(!on)return;on=false;if(e.clientY-y0>40)openMcp(false)})})();
+loadMcp();
 $('#go').onclick=()=>run();
 $('#zo').onclick=()=>{const c=content();zoomAt(c.x+c.w/2,c.y+c.h/2,.85)};
 $('#zi').onclick=()=>{const c=content();zoomAt(c.x+c.w/2,c.y+c.h/2,1.18)};
