@@ -1,27 +1,70 @@
 name: Render (cloud)
 # Dispatched by the Worker API. The runner never gets Cloudflare keys: it reads the
-# snapshot from the Worker, renders, and uploads the MP4 back through the Worker.
+# snapshot from the Worker, verifies its hash, renders, and uploads the MP4 back
+# through the Worker.
+#
+# Rules this file keeps:
+#   - dispatch only (no push, no schedule)
+#   - read-only token: permissions.contents = read
+#   - no input ever reaches a shell through expression syntax; each one goes in
+#     through env and is validated with a strict pattern before it is used
+#   - the callback URL comes from a repository variable, never from a dispatch input
+#   - third-party actions are pinned to a commit
+#   - one render at a time
 on:
   workflow_dispatch:
     inputs:
-      run_id: {description: 'Run id', required: true}
-      snapshot_key: {description: 'Snapshot key (informational)', required: false}
-      ratio: {description: 'Aspect ratio', required: false, default: '9x16'}
-      callback_url: {description: 'Worker base URL', required: true}
+      run_id:
+        description: 'Run id (run-...)'
+        required: true
+        type: string
+      ratio:
+        description: 'Aspect ratio'
+        required: false
+        default: '9x16'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: cloud-render
+  cancel-in-progress: false
 jobs:
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: {node-version: 22, cache: npm}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
       - run: npm ci
-      - name: Install Chrome deps
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 libxkbcommon0 libxdamage1 libasound2t64 || true
+      - name: Install Chrome and ffmpeg deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core libnss3 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libgbm1 libxkbcommon0 libxdamage1 libasound2t64
       - name: Render and upload through the Worker
         env:
-          API_URL: ${{ inputs.callback_url }}
+          API_URL: ${{ vars.RENDER_CALLBACK_URL }}
           RUN_ID: ${{ inputs.run_id }}
+          RATIO: ${{ inputs.ratio }}
           CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-        run: node scripts/cloud-render.mjs
+        run: |
+          set -euo pipefail
+          case "$RUN_ID" in
+            run-*) ;;
+            *) echo "run_id must start with run-"; exit 2 ;;
+          esac
+          case "$RUN_ID" in
+            *[!A-Za-z0-9-]*) echo "run_id has characters outside A-Za-z0-9-"; exit 2 ;;
+          esac
+          case "$RATIO" in
+            9x16|16x9|1x1|4x5) ;;
+            *) echo "ratio must be one of 9x16, 16x9, 1x1, 4x5"; exit 2 ;;
+          esac
+          case "$API_URL" in
+            https://*) ;;
+            *) echo "the RENDER_CALLBACK_URL repository variable is not set"; exit 2 ;;
+          esac
+          node scripts/cloud-render.mjs

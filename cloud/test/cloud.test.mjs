@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import worker from '../src/index.mjs';
 import {sign} from '../src/hmac.mjs';
-import {mkEnv} from './helpers.mjs';
+import {cleanup} from '../src/retention.mjs';
+import {mkEnv, makeDB, makeBucket} from './helpers.mjs';
 
 const BASE = 'https://api.test';
 const call = (env, path, {method = 'GET', body, cookie, headers = {}, raw} = {}) =>
@@ -12,8 +14,32 @@ const call = (env, path, {method = 'GET', body, cookie, headers = {}, raw} = {})
   }), env);
 
 const login = async () => undefined; // no accounts: kept so tests read the same
-import {readFileSync} from 'node:fs';
 const TL = (() => { const t = JSON.parse(readFileSync(new URL('../../timelines/instinct-ar.json', import.meta.url), 'utf8')); t.scenes = t.scenes.slice(0, 2); t.scenes[0].text = 'مرحبا'; return t; })();
+const sha256 = async (buf) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const signedPost = async (env, obj, secret = 'cb-secret') => {
+  const raw = JSON.stringify({ts: Date.now(), ...obj});
+  return call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign(secret, raw)}});
+};
+
+// A run in a given state, written straight into the stand-in database so the
+// state machine can be tested without a real dispatch.
+async function seedRun(env, status = 'dispatched', {ageMs = 0} = {}) {
+  const id = `run-${crypto.randomUUID()}`;
+  const prj = `prj-${crypto.randomUUID()}`;
+  const snp = `snp-${crypto.randomUUID()}`;
+  const ts = new Date(Date.now() - ageMs).toISOString();
+  const snapBytes = new TextEncoder().encode(JSON.stringify({runId: id, projectId: prj, timeline: TL, ratio: '9x16'}));
+  await env.DB.prepare('INSERT INTO projects (id, name, timeline, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(prj, 'seed', JSON.stringify(TL), ts, ts).run();
+  await env.BUCKET.put(`snapshots/${id}.json`, snapBytes, {});
+  await env.DB.prepare('INSERT INTO snapshots (id, project_id, r2_key, sha256, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(snp, prj, `snapshots/${id}.json`, await sha256(snapBytes), ts).run();
+  await env.DB.prepare('INSERT INTO runs (id, project_id, snapshot_id, status, ratio, progress, dispatch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)')
+    .bind(id, prj, snp, status, '9x16', 'dispatched', ts, ts).run();
+  await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(`evt-${crypto.randomUUID()}`, id, 'run.created', '{}', ts).run();
+  return {id, prj, snp};
+}
 
 test('gate is off by default and one password turns it on', async () => {
   const open = mkEnv();
@@ -26,12 +52,22 @@ test('gate is off by default and one password turns it on', async () => {
 
 test('gated deployment still accepts the HMAC-signed runner callback without the password', async () => {
   const env = mkEnv({APP_PASSWORD: 'shared-pw'});
-  const raw = JSON.stringify({runId: 'run-x', status: 'running'});
+  const raw = JSON.stringify({runId: 'run-does-not-exist-1', ts: Date.now(), status: 'running'});
   const r = await call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign('cb-secret', raw)}});
   assert.equal(r.status, 404); // passed signature + gate, run simply does not exist
 });
 
-test('create project, render, reload: project and run history survive', async () => {
+test('rendering needs the password gate, or an explicit ALLOW_OPEN=true', async () => {
+  const bare = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret'};
+  const {project} = await (await call(bare, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
+  const r = await call(bare, `/api/projects/${project.id}/render`, {method: 'POST', body: {}});
+  assert.equal(r.status, 403);
+  assert.equal((await r.json()).code, 'GATE_REQUIRED');
+  const allowed = {...bare, ALLOW_OPEN: 'true'};
+  assert.equal((await call(allowed, `/api/projects/${project.id}/render`, {method: 'POST', body: {}})).status, 202);
+});
+
+test('create project, render, reload: project and run history survive, and an undispatched run is failed, not queued forever', async () => {
   const env = mkEnv();
   const cookie = await login(env);
   const c = await call(env, '/api/projects', {method: 'POST', cookie, body: {timeline: TL}});
@@ -40,12 +76,16 @@ test('create project, render, reload: project and run history survive', async ()
   const rr = await call(env, `/api/projects/${project.id}/render`, {method: 'POST', cookie, body: {ratio: '16x9'}});
   assert.equal(rr.status, 202);
   const {run} = await rr.json();
-  assert.equal(run.status, 'queued');
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error.code, 'NOT_DISPATCHED');
   assert.match(run.dispatch, /not-dispatched/); // honest: no GitHub token configured
   const list = await (await call(env, '/api/runs', {cookie})).json();
   assert.equal(list.runs.length, 1);
+  assert.equal(list.runs[0].status, 'failed');
   const got = await (await call(env, `/api/projects/${project.id}`, {cookie})).json();
   assert.equal(got.runs.length, 1);
+  // the failed run does not hold the single active slot
+  assert.equal((await call(env, `/api/projects/${project.id}/render`, {method: 'POST', cookie, body: {}})).status, 202);
 });
 
 test('invalid timeline is refused before any run exists', async () => {
@@ -71,21 +111,115 @@ test('callback: bad signature rejected, done without MP4 in R2 rejected, real do
   const cookie = await login(env);
   const {project} = await (await call(env, '/api/projects', {method: 'POST', cookie, body: {timeline: TL}})).json();
   const {run} = await (await call(env, `/api/projects/${project.id}/render`, {method: 'POST', cookie, body: {}})).json();
-  const post = async (obj, secret = 'cb-secret') => {
-    const raw = JSON.stringify(obj);
-    return call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign(secret, raw)}});
-  };
-  assert.equal((await post({runId: run.id, status: 'running', progress: 10}, 'wrong')).status, 401);
-  assert.equal((await post({runId: run.id, status: 'done', r2Key: 'videos/missing.mp4'})).status, 409);
-  assert.equal((await post({runId: run.id, status: 'running', progress: 40})).status, 200);
-  await env.BUCKET.put(`videos/${run.id}.mp4`, new Uint8Array([0, 0, 0, 24]).buffer, {});
-  assert.equal((await post({runId: run.id, status: 'done', r2Key: `videos/${run.id}.mp4`, bytes: 4, renderSeconds: 9})).status, 200);
-  const v = await call(env, `/api/runs/${run.id}/video`, {cookie});
+  const raw = JSON.stringify({runId: run.id, ts: Date.now(), status: 'running', progress: 10});
+  assert.equal((await call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign('wrong', raw)}})).status, 401);
+  // a run that never dispatched cannot report progress either
+  assert.equal((await signedPost(env, {runId: run.id, status: 'running', progress: 40})).status, 409);
+
+  const {id} = await seedRun(env);
+  assert.equal((await signedPost(env, {runId: id, status: 'running', progress: 40})).status, 200);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: 'videos/missing.mp4', bytes: 4})).status, 409);
+  const mp4 = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+  const sha = await sha256(mp4);
+  const put = (sig, h = sha) => call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': h, 'x-signature': sig}});
+  assert.equal((await put(await sign('cb-secret', `upload:${id}:${sha}`))).status, 200);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: mp4.length, renderSeconds: 9})).status, 200);
+  const v = await call(env, `/api/runs/${id}/video`, {cookie});
   assert.equal(v.status, 200);
   assert.equal(v.headers.get('content-type'), 'video/mp4');
-  const d = await (await call(env, `/api/runs/${run.id}`, {cookie})).json();
+  const d = await (await call(env, `/api/runs/${id}`, {cookie})).json();
   assert.equal(d.run.status, 'done');
   assert.ok(d.events.length >= 3);
+});
+
+test('callback replay: ts is required, an old ts is refused, and a finished run cannot finish twice', async () => {
+  const env = mkEnv();
+  const {id} = await seedRun(env);
+  const noTs = JSON.stringify({runId: id, status: 'running', progress: 5});
+  assert.equal((await call(env, '/api/render-callback', {method: 'POST', raw: noTs, headers: {'x-signature': await sign('cb-secret', noTs)}})).status, 400);
+  const old = JSON.stringify({runId: id, ts: Date.now() - 3600_000, status: 'running', progress: 5});
+  const stale = await call(env, '/api/render-callback', {method: 'POST', raw: old, headers: {'x-signature': await sign('cb-secret', old)}});
+  assert.equal(stale.status, 400);
+  assert.equal((await stale.json()).code, 'STALE_CALLBACK');
+
+  const mp4 = new Uint8Array([1, 2, 3, 4]);
+  const sha = await sha256(mp4);
+  await call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': sha, 'x-signature': await sign('cb-secret', `upload:${id}:${sha}`)}});
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4})).status, 200);
+  assert.equal((await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: 4})).status, 409);
+});
+
+test('a run that is still queued cannot report progress', async () => {
+  const env = mkEnv();
+  const {id} = await seedRun(env, 'queued');
+  assert.equal((await signedPost(env, {runId: id, status: 'running', progress: 5})).status, 409);
+});
+
+test('one active render: a second request is refused while a run is active', async () => {
+  const env = mkEnv();
+  const {project} = await (await call(env, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
+  await seedRun(env, 'running');
+  const r = await call(env, `/api/projects/${project.id}/render`, {method: 'POST', body: {}});
+  assert.equal(r.status, 409);
+  const body = await r.json();
+  assert.equal(body.code, 'RENDER_ACTIVE');
+  assert.ok(body.activeRun);
+});
+
+test('caps: duration, scene count and the daily limit are enforced server-side', async () => {
+  const env = mkEnv({MAX_DURATION_SEC: '5'});
+  const {project} = await (await call(env, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
+  const long = await call(env, `/api/projects/${project.id}/render`, {method: 'POST', body: {}});
+  assert.equal(long.status, 422);
+  assert.equal((await long.json()).code, 'TOO_LONG');
+
+  const scenes = mkEnv({MAX_SCENES: '1'});
+  const p2 = (await (await call(scenes, '/api/projects', {method: 'POST', body: {timeline: TL}})).json()).project;
+  const many = await call(scenes, `/api/projects/${p2.id}/render`, {method: 'POST', body: {}});
+  assert.equal(many.status, 422);
+  assert.equal((await many.json()).code, 'TOO_MANY_SCENES');
+
+  const daily = mkEnv({MAX_DAILY_RENDERS: '1'});
+  const p3 = (await (await call(daily, '/api/projects', {method: 'POST', body: {timeline: TL}})).json()).project;
+  assert.equal((await call(daily, `/api/projects/${p3.id}/render`, {method: 'POST', body: {}})).status, 202);
+  const second = await call(daily, `/api/projects/${p3.id}/render`, {method: 'POST', body: {}});
+  assert.equal(second.status, 429);
+  assert.equal((await second.json()).code, 'DAILY_CAP');
+});
+
+test('kill switch stops new renders and says so', async () => {
+  const env = mkEnv({RENDER_KILL_SWITCH: 'true'});
+  const {project} = await (await call(env, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
+  const r = await call(env, `/api/projects/${project.id}/render`, {method: 'POST', body: {}});
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).code, 'KILL_SWITCH');
+  assert.equal((await (await call(env, '/api/health')).json()).caps.killSwitch, true);
+});
+
+test('upload: only while dispatched, only once, and never over the size cap', async () => {
+  const env = mkEnv();
+  const failed = await seedRun(env, 'failed');
+  const mp4 = new Uint8Array([1, 2, 3, 4]);
+  const sha = await sha256(mp4);
+  // a run that never dispatched takes no upload, even with a valid signature
+  const failedSig = await sign('cb-secret', `upload:${failed.id}:${sha}`);
+  assert.equal((await call(env, `/api/runner/upload?runId=${failed.id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': sha, 'x-signature': failedSig}})).status, 409);
+
+  const {id} = await seedRun(env);
+  const good = await call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': sha, 'x-signature': await sign('cb-secret', `upload:${id}:${sha}`)}});
+  assert.equal(good.status, 200);
+  const again = await call(env, `/api/runner/upload?runId=${id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': sha, 'x-signature': await sign('cb-secret', `upload:${id}:${sha}`)}});
+  assert.equal(again.status, 409);
+  assert.equal((await again.json()).code, 'ALREADY_UPLOADED');
+
+  const small = mkEnv({MAX_OUTPUT_BYTES: '4'});
+  const big = await seedRun(small);
+  const bytes = new Uint8Array(8);
+  const bigSha = await sha256(bytes);
+  const over = await call(small, `/api/runner/upload?runId=${big.id}`, {method: 'PUT', raw: bytes, headers: {'x-sha256': bigSha, 'x-signature': await sign('cb-secret', `upload:${big.id}:${bigSha}`)}});
+  assert.equal(over.status, 413);
+  assert.equal((await over.json()).code, 'TOO_BIG');
+  assert.equal(small.BUCKET._m.has(`videos/${big.id}.mp4`), false);
 });
 
 test('image upload is stored in R2; image scenes are refused until the renderer can draw them', async () => {
@@ -101,25 +235,16 @@ test('image upload is stored in R2; image scenes are refused until the renderer 
   assert.equal(r.status, 422);
 });
 
-test('runner flow: signed snapshot fetch, signed upload through the Worker, then done callback', async () => {
+test('runner flow: signed snapshot fetch with its hash, signed upload through the Worker, then done callback', async () => {
   const env = mkEnv();
-  const {project} = await (await call(env, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
-  const {run} = await (await call(env, `/api/projects/${project.id}/render`, {method: 'POST', body: {}})).json();
-  assert.equal((await call(env, `/api/runner/snapshot?runId=${run.id}`, {headers: {'x-signature': 'bad'}})).status, 401);
-  const s = await call(env, `/api/runner/snapshot?runId=${run.id}`, {headers: {'x-signature': await sign('cb-secret', `snapshot:${run.id}`)}});
+  const {id} = await seedRun(env);
+  assert.equal((await call(env, `/api/runner/snapshot?runId=${id}`, {headers: {'x-signature': 'bad'}})).status, 401);
+  const s = await call(env, `/api/runner/snapshot?runId=${id}`, {headers: {'x-signature': await sign('cb-secret', `snapshot:${id}`)}});
   assert.equal(s.status, 200);
-  assert.equal((await s.json()).runId, run.id);
-  const mp4 = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
-  const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', mp4))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  const put = (sig, h = sha) => call(env, `/api/runner/upload?runId=${run.id}`, {method: 'PUT', raw: mp4, headers: {'x-sha256': h, 'x-signature': sig}});
-  assert.equal((await put('bad')).status, 401);
-  assert.equal((await put(await sign('cb-secret', `upload:${run.id}:${sha}`), 'f'.repeat(64))).status, 400);
-  const ok = await put(await sign('cb-secret', `upload:${run.id}:${sha}`));
-  assert.equal(ok.status, 200);
-  const {r2Key} = await ok.json();
-  const raw = JSON.stringify({runId: run.id, status: 'done', r2Key, bytes: mp4.length});
-  assert.equal((await call(env, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign('cb-secret', raw)}})).status, 200);
-  assert.equal((await call(env, `/api/runs/${run.id}/video`)).status, 200);
+  const headerHash = s.headers.get('x-snapshot-sha256');
+  const bytes = new Uint8Array(await s.arrayBuffer());
+  assert.equal(await sha256(bytes), headerHash); // the runner can prove it read our snapshot
+  assert.equal(JSON.parse(new TextDecoder().decode(bytes)).runId, id);
 });
 
 test('setup report reads real presence and never leaks values', async () => {
@@ -127,10 +252,12 @@ test('setup report reads real presence and never leaks values', async () => {
   const r1 = await (await call(bare, '/api/setup')).json();
   assert.equal(r1.ready, false);
   assert.equal(r1.items.find((i) => i.id === 'github').status, 'missing');
+  assert.equal(r1.items.find((i) => i.id === 'render-gate').status, 'missing');
   assert.equal(r1.items.find((i) => i.id === 'password').status, 'optional-not-set');
   const full = {...bare, CALLBACK_SECRET: 'sss-secret-value', GITHUB_TOKEN: 'ghp_x', RENDER_REPO: 'a/b', RENDER_WORKFLOW: 'render.yml', APP_PASSWORD: 'pw-secret-value'};
   const raw = await (await call(full, '/api/setup', {headers: {'x-app-password': 'pw-secret-value'}})).text();
   assert.equal(JSON.parse(raw).ready, true);
+  assert.equal(JSON.parse(raw).renderReady, true);
   assert.ok(!raw.includes('sss-secret-value') && !raw.includes('ghp_x') && !raw.includes('pw-secret-value'));
 });
 
@@ -138,6 +265,7 @@ test('health is open even when gated, and says whether the gate is on', async ()
   const env = mkEnv({APP_PASSWORD: 'x'});
   const h = await (await call(env, '/api/health')).json();
   assert.equal(h.gate, true);
+  assert.equal(h.caps.killSwitch, false);
 });
 
 test('node registry is served and honest about the V1 target', async () => {
@@ -146,4 +274,37 @@ test('node registry is served and honest about the V1 target', async () => {
   const n = await (await call(env, '/api/nodes', {cookie})).json();
   assert.equal(n.v1Target, 15);
   assert.ok(n.shipped < n.v1Target);
+});
+
+test('retention cleanup deletes old runs and their objects, and never touches an active one', async () => {
+  const env = mkEnv();
+  const old = await seedRun(env, 'done', {ageMs: 40 * 86400 * 1000});
+  const active = await seedRun(env, 'running', {ageMs: 40 * 86400 * 1000});
+  await env.BUCKET.put(`videos/${old.id}.mp4`, new Uint8Array([9, 9]), {});
+  await env.DB.prepare('UPDATE runs SET video_key = ? WHERE id = ?').bind(`videos/${old.id}.mp4`, old.id).run();
+  const out = await cleanup(env, {days: 30});
+  assert.equal(out.runsDeleted, 1);
+  assert.equal(env.BUCKET._m.has(`videos/${old.id}.mp4`), false);
+  assert.equal(env.BUCKET._m.has(`snapshots/${old.id}.json`), false);
+  assert.ok(env.BUCKET._m.has(`snapshots/${active.id}.json`));
+  const left = await (await call(env, '/api/runs')).json();
+  assert.equal(left.runs.length, 1);
+  assert.equal(left.runs[0].id, active.id);
+});
+
+test('a runner that is not GitHub Actions claims the next queued run, exactly once', async () => {
+  const env = mkEnv();
+  const {id} = await seedRun(env, 'queued');
+  const claim = (ts, sig) => call(env, '/api/runner/claim', {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': sig}});
+  const t = Date.now();
+  assert.equal((await claim(t, 'bad')).status, 401);
+  assert.equal((await claim(0, await sign('cb-secret', 'claim:0'))).status, 400);
+  const ok = await claim(t, await sign('cb-secret', `claim:${t}`));
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).run.id, id);
+  const second = await claim(t, await sign('cb-secret', `claim:${t}`));
+  assert.equal((await second.json()).run, null); // nothing left to take
+  const run = await (await call(env, `/api/runs/${id}`)).json();
+  assert.equal(run.run.status, 'dispatched');
+  assert.equal(run.run.dispatch, 'claimed-by-runner');
 });

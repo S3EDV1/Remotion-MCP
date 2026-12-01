@@ -3,3 +3,7 @@ out
 .env*
 *.log
 data/
+.dev.vars
+**/.dev.vars
+.wrangler/
+**/.wrangler/

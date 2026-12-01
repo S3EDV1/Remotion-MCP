@@ -46,4 +46,5 @@ CREATE TABLE IF NOT EXISTS assets (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, created_at);

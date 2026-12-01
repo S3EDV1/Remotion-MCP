@@ -9,7 +9,7 @@ export function makeDB() {
     bind: (...a) => stmt(sql, a),
     first: async () => db.prepare(sql).get(...args) ?? null,
     all: async () => ({results: db.prepare(sql).all(...args)}),
-    run: async () => { db.prepare(sql).run(...args); return {success: true}; },
+    run: async () => { const info = db.prepare(sql).run(...args); return {success: true, meta: {changes: Number(info.changes || 0)}}; },
   });
   return {prepare: (sql) => stmt(sql)};
 }
@@ -19,12 +19,15 @@ export function makeBucket() {
   return {
     put: async (k, v, o) => { m.set(k, {bytes: v instanceof ArrayBuffer ? new Uint8Array(v) : v, o}); },
     get: async (k) => (m.has(k) ? {body: m.get(k).bytes} : null),
-    head: async (k) => (m.has(k) ? {key: k} : null),
+    head: async (k) => (m.has(k) ? {key: k, size: m.get(k).bytes.byteLength} : null),
+    delete: async (k) => { m.delete(k); },
     _m: m,
   };
 }
 
 export const mkEnv = (extra = {}) => ({
   DB: makeDB(), BUCKET: makeBucket(),
-  CALLBACK_SECRET: 'cb-secret', ...extra,
+  CALLBACK_SECRET: 'cb-secret',
+  ALLOW_OPEN: 'true', // tests that care about the render gate build their own env
+  ...extra,
 });

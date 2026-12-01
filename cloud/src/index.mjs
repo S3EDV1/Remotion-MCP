@@ -1,9 +1,15 @@
 // Remotion-MCP cloud API: single-admin V1.
 // Frontend: Cloudflare Pages. This worker owns auth, projects, snapshots,
 // runs, assets (R2) and the signed callback from the render runner (D1).
+//
+// Guardrails live here, server-side, because this is the only place a client
+// cannot edit: one active render, duration/size/daily caps, a kill switch, and
+// a signed callback that cannot be replayed.
 import {gateOk} from './gate.mjs';
 import {verify} from './hmac.mjs';
 import {setupReport} from './setup.mjs';
+import {limits, timelineCost, publicLimits, ACTIVE_STATUSES} from './limits.mjs';
+import {cleanup} from './retention.mjs';
 import {validateTimeline as coreValidate} from '../../core/validate.mjs';
 const newId = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 import {registry} from './nodes.mjs';
@@ -12,6 +18,8 @@ const JSON_HEAD = {'content-type': 'application/json; charset=utf-8', 'cache-con
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {status, headers: {...JSON_HEAD, ...headers}});
 const bad = (message, status = 400, extra = {}) => json({ok: false, error: message, ...extra}, status);
 const now = () => new Date().toISOString();
+const changed = (res) => Number(res?.meta?.changes ?? res?.changes ?? 0);
+const RUN_ID = /^run-[A-Za-z0-9-]{8,64}$/;
 
 async function sha256Hex(buf) {
   const digest = await crypto.subtle.digest('SHA-256', buf);
@@ -103,12 +111,30 @@ async function dispatchRender(env, {runId, snapshotKey, ratio, callbackUrl}) {
 }
 
 async function requestRender(request, env, projectId, baseUrl) {
+  const lim = limits(env);
+
+  // An open deployment is a stranger's render minutes. Rendering needs a gate,
+  // or an owner who said out loud that they accept an open one.
+  if (!env.APP_PASSWORD && !lim.allowOpen) {
+    return bad('set APP_PASSWORD before rendering, or set ALLOW_OPEN=true if you really want an open deployment', 403, {code: 'GATE_REQUIRED'});
+  }
+  if (lim.killed) return bad('renders are switched off on this deployment (RENDER_KILL_SWITCH)', 503, {code: 'KILL_SWITCH'});
+
   const body = await request.json().catch(() => ({}));
   const row = await env.DB.prepare('SELECT id, name, timeline FROM projects WHERE id = ?').bind(projectId).first();
   if (!row) return bad('project not found', 404);
   const timeline = JSON.parse(row.timeline);
   const errors = validateTimeline(timeline);
   if (errors.length) return bad('timeline is not valid', 422, {problems: errors});
+
+  // Caps, checked here on the exact timeline that will be rendered.
+  const cost = timelineCost(timeline);
+  if (cost.scenes > lim.maxScenes) return bad(`too many scenes (${cost.scenes} > ${lim.maxScenes})`, 422, {code: 'TOO_MANY_SCENES'});
+  if (cost.seconds > lim.maxDurationSec) return bad(`timeline is ${cost.seconds}s, longer than the ${lim.maxDurationSec}s cap`, 422, {code: 'TOO_LONG'});
+
+  const since = new Date(Date.now() - 86400 * 1000).toISOString();
+  const day = await env.DB.prepare('SELECT COUNT(*) AS n FROM runs WHERE created_at >= ?').bind(since).first();
+  if ((day?.n || 0) >= lim.maxDailyRenders) return bad(`daily render cap reached (${lim.maxDailyRenders} in 24h)`, 429, {code: 'DAILY_CAP'});
 
   // immutable snapshot: the render never reads the live project row
   const snapshot = {
@@ -124,6 +150,7 @@ async function requestRender(request, env, projectId, baseUrl) {
   const runId = newId('run');
   snapshot.runId = runId;
   const snapshotBody = new TextEncoder().encode(JSON.stringify(snapshot));
+  if (snapshotBody.byteLength > lim.maxSnapshotBytes) return bad(`snapshot is larger than the ${lim.maxSnapshotBytes} byte cap`, 413, {code: 'SNAPSHOT_TOO_BIG'});
   const snapshotKey = `snapshots/${runId}.json`;
   await env.BUCKET.put(snapshotKey, snapshotBody, {httpMetadata: {contentType: 'application/json'}});
   const hash = await sha256Hex(snapshotBody);
@@ -131,15 +158,37 @@ async function requestRender(request, env, projectId, baseUrl) {
   const ts = now();
   await env.DB.prepare('INSERT INTO snapshots (id, project_id, r2_key, sha256, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(snapshotId, projectId, snapshotKey, hash, ts).run();
-  await env.DB.prepare('INSERT INTO runs (id, project_id, snapshot_id, status, ratio, progress, dispatch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)')
-    .bind(runId, projectId, snapshotId, 'queued', snapshot.ratio, 'pending', ts, ts).run();
+
+  // One active render: the insert only lands when no other run is active, in a
+  // single statement, so two requests cannot both win the slot.
+  const active = ACTIVE_STATUSES.map(() => '?').join(',');
+  const ins = await env.DB.prepare(
+    `INSERT INTO runs (id, project_id, snapshot_id, status, ratio, progress, dispatch, created_at, updated_at)
+     SELECT ?, ?, ?, 'queued', ?, 0, 'pending', ?, ?
+     WHERE NOT EXISTS (SELECT 1 FROM runs WHERE status IN (${active}))`,
+  ).bind(runId, projectId, snapshotId, snapshot.ratio, ts, ts, ...ACTIVE_STATUSES).run();
+  if (!changed(ins)) {
+    if (env.BUCKET?.delete) await env.BUCKET.delete(snapshotKey);
+    await env.DB.prepare('DELETE FROM snapshots WHERE id = ?').bind(snapshotId).run();
+    const current = await env.DB.prepare(`SELECT id FROM runs WHERE status IN (${active}) LIMIT 1`).bind(...ACTIVE_STATUSES).first();
+    return bad('another render is already active on this deployment', 409, {code: 'RENDER_ACTIVE', activeRun: current?.id || null});
+  }
+
   await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(newId('evt'), runId, 'run.created', JSON.stringify({snapshotKey, sha256: hash}), ts).run();
+    .bind(newId('evt'), runId, 'run.created', JSON.stringify({snapshotKey, sha256: hash, scenes: cost.scenes, seconds: cost.seconds}), ts).run();
 
   const dispatch = await dispatchRender(env, {runId, snapshotKey, ratio: snapshot.ratio, callbackUrl: baseUrl});
-  await env.DB.prepare('UPDATE runs SET status = ?, dispatch = ?, updated_at = ? WHERE id = ?')
-    .bind(dispatch === 'dispatched' ? 'dispatched' : 'queued', dispatch, now(), runId).run();
-  return json({ok: true, run: {id: runId, status: dispatch === 'dispatched' ? 'dispatched' : 'queued', dispatch, snapshotKey, sha256: hash}}, 202);
+  if (dispatch === 'dispatched') {
+    // queued -> dispatched is conditional: nothing else may move this run
+    await env.DB.prepare(`UPDATE runs SET status='dispatched', dispatch=?, updated_at=? WHERE id=? AND status='queued'`)
+      .bind(dispatch, now(), runId).run();
+  } else {
+    // Nothing will ever report on it, so it must not hold the single active slot.
+    await env.DB.prepare(`UPDATE runs SET status='failed', dispatch=?, error_code='NOT_DISPATCHED', error_message=?, updated_at=? WHERE id=? AND status='queued'`)
+      .bind(dispatch, `the render was not dispatched: ${dispatch}`, now(), runId).run();
+  }
+  const run = await env.DB.prepare('SELECT id, status, dispatch, error_code FROM runs WHERE id = ?').bind(runId).first();
+  return json({ok: true, run: {id: runId, status: run.status, dispatch, snapshotKey, sha256: hash, error: run.error_code ? {code: run.error_code, message: `the render was not dispatched: ${dispatch}`} : null}}, 202);
 }
 
 async function referencedAssets(env, timeline) {
@@ -152,30 +201,169 @@ async function referencedAssets(env, timeline) {
   return out;
 }
 
+// ---- the signed callback ----
+// The signature covers the raw body, and the body carries `ts`, so an old
+// callback cannot be replayed later. Each transition is a conditional update:
+// a run finishes once, and only after its upload landed.
+function callbackTime(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') { const t = Date.parse(value); return Number.isFinite(t) ? t : null; }
+  return null;
+}
+
 async function renderCallback(request, env) {
   const raw = await request.text();
   const signature = request.headers.get('x-signature') || '';
   if (!env.CALLBACK_SECRET) return bad('callback secret is not configured', 500);
   if (!(await verify(env.CALLBACK_SECRET, raw, signature))) return bad('bad signature', 401);
-  const body = JSON.parse(raw || '{}');
+
+  let body;
+  try { body = JSON.parse(raw || '{}'); } catch { return bad('body must be JSON'); }
   const runId = body.runId;
-  if (!runId) return bad('runId is required');
-  const run = await env.DB.prepare('SELECT id, status FROM runs WHERE id = ?').bind(runId).first();
+  if (!runId || !RUN_ID.test(runId)) return bad('runId is required');
+
+  const lim = limits(env);
+  const ts = callbackTime(body.ts);
+  if (ts == null) return bad('ts is required in the signed body');
+  if (Math.abs(Date.now() - ts) > lim.callbackWindowSec * 1000) return bad('callback timestamp is outside the accepted window', 400, {code: 'STALE_CALLBACK'});
+
+  const run = await env.DB.prepare('SELECT id, status, video_key FROM runs WHERE id = ?').bind(runId).first();
   if (!run) return bad('run not found', 404);
 
   const status = body.status === 'done' ? 'done' : body.status === 'failed' ? 'failed' : body.status === 'running' ? 'running' : null;
   if (!status) return bad('status must be running, done or failed');
 
-  if (status === 'done') {
-    if (!body.r2Key) return bad('r2Key is required for a done run');
-    const obj = await env.BUCKET.head(body.r2Key);
-    if (!obj) return bad('the runner reported done but the MP4 is not in R2', 409);
+  if (status === 'running') {
+    const upd = await env.DB.prepare(`UPDATE runs SET status='running', progress=?, updated_at=? WHERE id=? AND status IN ('dispatched','running')`)
+      .bind(Math.min(99, Math.max(0, Number(body.progress) || 0)), now(), runId).run();
+    if (!changed(upd)) return bad(`a ${run.status} run cannot report progress`, 409, {code: 'BAD_STATE'});
+    await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(newId('evt'), runId, 'run.running', JSON.stringify({progress: Number(body.progress) || 0}), now()).run();
+    return json({ok: true, runId, status: 'running'});
   }
-  await env.DB.prepare('UPDATE runs SET status = ?, progress = ?, video_key = COALESCE(?, video_key), bytes = COALESCE(?, bytes), render_seconds = COALESCE(?, render_seconds), error_code = ?, error_message = ?, updated_at = ? WHERE id = ?')
-    .bind(status, status === 'done' ? 100 : Number(body.progress) || 0, body.r2Key || null, body.bytes ?? null, body.renderSeconds ?? null, body.error?.code || null, body.error?.message || null, now(), runId).run();
+
+  if (status === 'failed') {
+    const upd = await env.DB.prepare(`UPDATE runs SET status='failed', progress=?, error_code=?, error_message=?, updated_at=? WHERE id=? AND status IN ('queued','dispatched','running')`)
+      .bind(Number(body.progress) || 0, String(body.error?.code || 'RENDER_FAILED').slice(0, 60), String(body.error?.message || '').slice(0, 500), now(), runId).run();
+    if (!changed(upd)) return bad(`a ${run.status} run cannot fail again`, 409, {code: 'BAD_STATE'});
+    await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(newId('evt'), runId, 'run.failed', JSON.stringify({code: body.error?.code || null}), now()).run();
+    return json({ok: true, runId, status: 'failed'});
+  }
+
+  // done: the MP4 must already be the one this run uploaded, and the snapshot
+  // the runner rendered must be the exact snapshot we recorded.
+  const expectedKey = `videos/${runId}.mp4`;
+  if (body.r2Key !== expectedKey) return bad(`a run can only finish with ${expectedKey}`, 409, {code: 'WRONG_KEY'});
+  const obj = await env.BUCKET.head(expectedKey);
+  if (!obj) return bad('the runner reported done but the MP4 is not in R2', 409, {code: 'MISSING_VIDEO'});
+  const bytes = Number(body.bytes);
+  if (!Number.isFinite(bytes) || bytes <= 0) return bad('bytes is required for a done run');
+  if (bytes > lim.maxOutputBytes) return bad(`the reported size is above the ${lim.maxOutputBytes} byte cap`, 413, {code: 'TOO_BIG'});
+  if (Number(obj.size) && Number(obj.size) !== bytes) return bad('the reported size does not match the stored file', 409, {code: 'SIZE_MISMATCH'});
+
+  const snapRow = await env.DB.prepare('SELECT s.r2_key, s.sha256 FROM snapshots s WHERE s.id = (SELECT snapshot_id FROM runs WHERE id = ?)').bind(runId).first();
+  if (!snapRow) return bad('snapshot record is missing', 410);
+  const snapObj = await env.BUCKET.get(snapRow.r2_key);
+  if (!snapObj) return bad('snapshot bytes are missing from R2', 410);
+  const snapBytes = await new Response(snapObj.body).arrayBuffer();
+  if ((await sha256Hex(snapBytes)) !== snapRow.sha256) return bad('the stored snapshot does not match the recorded hash', 409, {code: 'SNAPSHOT_HASH_MISMATCH'});
+
+  const upd = await env.DB.prepare(`UPDATE runs SET status='done', progress=100, render_seconds=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NOT NULL`)
+    .bind(Number(body.renderSeconds) || null, now(), runId).run();
+  if (!changed(upd)) return bad(`a ${run.status} run cannot finish`, 409, {code: 'BAD_STATE'});
   await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(newId('evt'), runId, `run.${status}`, JSON.stringify({r2Key: body.r2Key || null, bytes: body.bytes ?? null}), now()).run();
-  return json({ok: true, runId, status});
+    .bind(newId('evt'), runId, 'run.done', JSON.stringify({r2Key: expectedKey, bytes}), now()).run();
+  return json({ok: true, runId, status: 'done'});
+}
+
+// ---- runner-facing endpoints ----
+// No R2 keys ever leave Cloudflare: the runner reads the snapshot and uploads
+// the MP4 through these, each call signed with CALLBACK_SECRET.
+async function runnerAuth(request, env, message) {
+  if (!env.CALLBACK_SECRET) return false;
+  return verify(env.CALLBACK_SECRET, message, request.headers.get('x-signature') || '');
+}
+
+async function runnerSnapshot(request, env, url) {
+  const runId = url.searchParams.get('runId') || '';
+  if (!RUN_ID.test(runId)) return bad('bad run id');
+  if (!(await runnerAuth(request, env, `snapshot:${runId}`))) return bad('bad signature', 401);
+  const key = `snapshots/${runId}.json`;
+  const obj = await env.BUCKET.get(key);
+  if (!obj) return bad('snapshot not found', 404);
+  const bytes = await new Response(obj.body).arrayBuffer();
+  const row = await env.DB.prepare('SELECT sha256 FROM snapshots WHERE r2_key = ?').bind(key).first();
+  if (!row) return bad('snapshot record not found', 404);
+  // the runner verifies this hash before it renders anything
+  return new Response(bytes, {headers: {'content-type': 'application/json', 'cache-control': 'no-store', 'x-snapshot-sha256': row.sha256}});
+}
+
+async function runnerUpload(request, env, url) {
+  const runId = url.searchParams.get('runId') || '';
+  if (!RUN_ID.test(runId)) return bad('bad run id');
+  const lim = limits(env);
+
+  const declared = Number(request.headers.get('content-length') || 0);
+  if (declared && declared > lim.maxOutputBytes) return bad(`upload is larger than the ${lim.maxOutputBytes} byte cap`, 413, {code: 'TOO_BIG'});
+
+  // The cap is enforced while the bytes arrive, not after they are all in memory.
+  const reader = request.body?.getReader();
+  if (!reader) return bad('an upload body is required');
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > lim.maxOutputBytes) {
+      try { await reader.cancel(); } catch { /* the stream is already gone */ }
+      return bad(`upload is larger than the ${lim.maxOutputBytes} byte cap`, 413, {code: 'TOO_BIG'});
+    }
+    chunks.push(value);
+  }
+  if (!total) return bad('empty upload');
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
+
+  const hash = await sha256Hex(bytes.buffer);
+  if (hash !== (request.headers.get('x-sha256') || '')) return bad('sha256 does not match the uploaded bytes', 400);
+  if (!(await runnerAuth(request, env, `upload:${runId}:${hash}`))) return bad('bad signature', 401);
+
+  const run = await env.DB.prepare('SELECT id, status, video_key FROM runs WHERE id = ?').bind(runId).first();
+  if (!run) return bad('run not found', 404);
+  // In flight only: a run that is queued, done or failed never takes an upload.
+  // Progress callbacks legitimately move a run to 'running' before it uploads.
+  if (run.status !== 'dispatched' && run.status !== 'running') return bad(`this run is ${run.status}: an upload is accepted only while it is in flight`, 409, {code: 'BAD_STATE'});
+  if (run.video_key) return bad('a video was already uploaded for this run', 409, {code: 'ALREADY_UPLOADED'});
+
+  const key = `videos/${runId}.mp4`;
+  const claim = await env.DB.prepare(`UPDATE runs SET video_key=?, bytes=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NULL`)
+    .bind(key, total, now(), runId).run();
+  if (!changed(claim)) return bad('a video was already uploaded for this run', 409, {code: 'ALREADY_UPLOADED'});
+  await env.BUCKET.put(key, bytes.buffer, {httpMetadata: {contentType: 'video/mp4'}});
+  return json({ok: true, r2Key: key, bytes: total, sha256: hash});
+}
+
+// A runner that is not GitHub Actions (a VPS, a laptop, cron) asks for the next
+// queued run instead of being handed one. The claim is a conditional update, so
+// two runners cannot both take the same run.
+async function runnerClaim(request, env) {
+  const lim = limits(env);
+  const ts = Number(request.headers.get('x-ts') || 0);
+  if (!Number.isFinite(ts) || !ts || Math.abs(Date.now() - ts) > lim.callbackWindowSec * 1000) {
+    return bad('a fresh x-ts header is required', 400, {code: 'STALE_CLAIM'});
+  }
+  if (!(await runnerAuth(request, env, `claim:${ts}`))) return bad('bad signature', 401);
+  const next = await env.DB.prepare(`SELECT id, ratio, project_id FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1`).first();
+  if (!next) return json({ok: true, run: null});
+  const claim = await env.DB.prepare(`UPDATE runs SET status='dispatched', dispatch='claimed-by-runner', updated_at=? WHERE id=? AND status='queued'`)
+    .bind(now(), next.id).run();
+  if (!changed(claim)) return json({ok: true, run: null});
+  await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(newId('evt'), next.id, 'run.claimed', JSON.stringify({by: 'runner'}), now()).run();
+  return json({ok: true, run: {id: next.id, ratio: next.ratio, projectId: next.project_id}});
 }
 
 async function listRuns(env, projectId) {
@@ -202,35 +390,6 @@ async function getVideo(env, id) {
   return new Response(obj.body, {headers: {'content-type': 'video/mp4', 'cache-control': 'private, max-age=3600'}});
 }
 
-// Runner-facing endpoints. No R2 keys ever leave Cloudflare: the runner reads the
-// snapshot and uploads the MP4 through these, each call signed with CALLBACK_SECRET.
-async function runnerAuth(request, env, message) {
-  if (!env.CALLBACK_SECRET) return false;
-  return verify(env.CALLBACK_SECRET, message, request.headers.get('x-signature') || '');
-}
-
-async function runnerSnapshot(request, env, url) {
-  const runId = url.searchParams.get('runId') || '';
-  if (!(await runnerAuth(request, env, `snapshot:${runId}`))) return bad('bad signature', 401);
-  const obj = await env.BUCKET.get(`snapshots/${runId}.json`);
-  if (!obj) return bad('snapshot not found', 404);
-  return new Response(obj.body, {headers: {'content-type': 'application/json'}});
-}
-
-async function runnerUpload(request, env, url) {
-  const runId = url.searchParams.get('runId') || '';
-  const bytes = await request.arrayBuffer();
-  const hash = await sha256Hex(bytes);
-  if (hash !== (request.headers.get('x-sha256') || '')) return bad('sha256 does not match the uploaded bytes', 400);
-  if (!(await runnerAuth(request, env, `upload:${runId}:${hash}`))) return bad('bad signature', 401);
-  const run = await env.DB.prepare('SELECT id FROM runs WHERE id = ?').bind(runId).first();
-  if (!run) return bad('run not found', 404);
-  if (bytes.byteLength === 0) return bad('empty upload', 400);
-  const key = `videos/${runId}.mp4`;
-  await env.BUCKET.put(key, bytes, {httpMetadata: {contentType: 'video/mp4'}});
-  return json({ok: true, r2Key: key, bytes: bytes.byteLength, sha256: hash});
-}
-
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -240,19 +399,25 @@ export default {
     // The signed runner callback has its own HMAC check and never uses the gate.
     if (path === '/api/render-callback' && method === 'POST') return renderCallback(request, env);
 
-    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD)});
+    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), caps: publicLimits(env)});
     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
+    if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);
 
     // The one and only access check. Off unless APP_PASSWORD is set.
     if (path.startsWith('/api/') && !(await gateOk(request, env))) return bad('password required', 401);
 
-    if (path === '/api/setup') return json({ok: true, ...setupReport(env)});
+    if (path === '/api/setup') {
+      const report = setupReport(env);
+      const lim = limits(env);
+      return json({ok: true, ...report, renderReady: report.ready && (Boolean(env.APP_PASSWORD) || lim.allowOpen)});
+    }
     if (path === '/api/nodes') return json({ok: true, ...registry()});
     if (path === '/api/projects' && method === 'GET') return listProjects(env);
     if (path === '/api/projects' && method === 'POST') return createProject(request, env);
     if (path === '/api/assets' && method === 'POST') return uploadAsset(request, env);
     if (path === '/api/runs' && method === 'GET') return listRuns(env, url.searchParams.get('project'));
+    if (path === '/api/maintenance/cleanup' && method === 'POST') return json({ok: true, ...(await cleanup(env, {days: limits(env).retentionDays}))});
 
     const assetMatch = path.match(/^\/api\/assets\/([\w-]+)$/);
     if (assetMatch) return getAsset(env, assetMatch[1]);

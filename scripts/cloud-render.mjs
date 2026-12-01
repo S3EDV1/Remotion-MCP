@@ -1,41 +1,98 @@
-// Runs inside GitHub Actions. Fetches the immutable snapshot from the Worker,
-// renders it with the same core as the local worker, uploads the MP4 back through
-// the Worker, then reports the result. Needs only API_URL, RUN_ID, CALLBACK_SECRET.
+// Render one run for a cloud deployment. Standalone on purpose: GitHub Actions is
+// only one way to start it. The same script runs by hand, from cron, or from a
+// systemd timer on a VPS or a personal machine.
+//
+//   API_URL=https://your-worker.example CALLBACK_SECRET=... RUN_ID=run-... node scripts/cloud-render.mjs
+//   API_URL=https://your-worker.example CALLBACK_SECRET=... node scripts/cloud-render.mjs        # claims the next queued run
+//   ... node scripts/cloud-render.mjs --loop 60                                                  # keeps claiming every 60s
+//
+// It never holds Cloudflare keys: it reads the snapshot from the Worker, verifies
+// its hash, renders with the same core as the local worker, uploads the MP4 back
+// through the Worker, and reports by signed callback.
 import {createHash, createHmac} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {validateTimeline, formatProblems} from '../core/validate.mjs';
 import {createTask} from '../core/store.mjs';
 import {renderTask} from '../core/render.mjs';
 
-const {API_URL, RUN_ID, CALLBACK_SECRET} = process.env;
-if (!API_URL || !RUN_ID || !CALLBACK_SECRET) { console.error('API_URL, RUN_ID and CALLBACK_SECRET are required'); process.exit(2); }
-const hmac = (m) => createHmac('sha256', CALLBACK_SECRET).update(m).digest('hex');
-const base = API_URL.replace(/\/+$/, '');
+const {API_URL, CALLBACK_SECRET, RUN_ID, RATIO} = process.env;
+const RUN_ID_PATTERN = /^run-[A-Za-z0-9-]{8,64}$/;
+const RATIOS = ['9x16', '16x9', '1x1', '4x5'];
 
-async function report(body) {
-  const raw = JSON.stringify({runId: RUN_ID, ...body});
+if (!API_URL || !CALLBACK_SECRET) { console.error('API_URL and CALLBACK_SECRET are required'); process.exit(2); }
+if (!/^https:\/\//.test(API_URL)) { console.error('API_URL must be https'); process.exit(2); }
+if (RUN_ID && !RUN_ID_PATTERN.test(RUN_ID)) { console.error('RUN_ID does not look like a run id'); process.exit(2); }
+if (RATIO && !RATIOS.includes(RATIO)) { console.error('RATIO is not one of the supported ratios'); process.exit(2); }
+
+const base = API_URL.replace(/\/+$/, '');
+const hmac = (m) => createHmac('sha256', CALLBACK_SECRET).update(m).digest('hex');
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+// ts is inside the signed body: the Worker refuses an old callback, so a captured
+// one cannot be replayed later.
+async function report(runId, body) {
+  const raw = JSON.stringify({runId, ts: Date.now(), ...body});
   const r = await fetch(`${base}/api/render-callback`, {method: 'POST', headers: {'x-signature': hmac(raw), 'content-type': 'application/json'}, body: raw});
   if (!r.ok) console.error('callback failed', r.status, await r.text());
   return r.ok;
 }
-const fail = async (code, message) => { console.error(code, message); await report({status: 'failed', error: {code, message: String(message).slice(0, 500)}}); process.exit(1); };
 
-await report({status: 'running', progress: 1});
-const sres = await fetch(`${base}/api/runner/snapshot?runId=${encodeURIComponent(RUN_ID)}`, {headers: {'x-signature': hmac(`snapshot:${RUN_ID}`)}});
-if (!sres.ok) await fail('SNAPSHOT_FETCH', `snapshot request returned ${sres.status}`);
-const snap = await sres.json();
-const check = validateTimeline(snap.timeline);
-if (!check.ok) await fail('SNAPSHOT_INVALID', formatProblems(check.problems.filter((p) => p.severity === 'error')));
+async function claimNext() {
+  const ts = Date.now();
+  const r = await fetch(`${base}/api/runner/claim`, {method: 'POST', headers: {'x-ts': String(ts), 'x-signature': hmac(`claim:${ts}`)}});
+  if (!r.ok) { console.error('claim failed', r.status, await r.text()); return null; }
+  const {run} = await r.json();
+  return run;
+}
 
-const task = createTask({projectId: snap.projectId, projectName: snap.projectName, timeline: snap.timeline, ratio: snap.ratio});
-let last = 0;
-const final = await renderTask({...task, state: 'running'}, {onProgress: ({progress}) => { if (progress - last >= 20) { last = progress; report({status: 'running', progress}); } }});
-if (final.state !== 'done') await fail(final.error?.code || 'RENDER_FAILED', final.error?.message || 'render failed');
+async function renderRun(runId, ratioFromRun) {
+  const ratio = ratioFromRun || RATIO || '9x16';
+  const fail = async (code, message) => { console.error(code, message); await report(runId, {status: 'failed', error: {code, message: String(message).slice(0, 500)}}); return false; };
 
-const bytes = readFileSync(task.outputPath);
-const sha = createHash('sha256').update(bytes).digest('hex');
-const up = await fetch(`${base}/api/runner/upload?runId=${encodeURIComponent(RUN_ID)}`, {method: 'PUT', headers: {'x-sha256': sha, 'x-signature': hmac(`upload:${RUN_ID}:${sha}`)}, body: bytes});
-if (!up.ok) await fail('UPLOAD_FAILED', `upload returned ${up.status}`);
-const {r2Key} = await up.json();
-const ok = await report({status: 'done', r2Key, bytes: bytes.length, renderSeconds: final.renderSeconds});
-process.exit(ok ? 0 : 1);
+  await report(runId, {status: 'running', progress: 1});
+
+  const sres = await fetch(`${base}/api/runner/snapshot?runId=${encodeURIComponent(runId)}`, {headers: {'x-signature': hmac(`snapshot:${runId}`)}});
+  if (!sres.ok) return fail('SNAPSHOT_FETCH', `snapshot request returned ${sres.status}`);
+  const snapshotBytes = new Uint8Array(await sres.arrayBuffer());
+  const expected = sres.headers.get('x-snapshot-sha256') || '';
+  if (!expected) return fail('SNAPSHOT_HASH_MISSING', 'the snapshot response carried no sha256 header');
+  if (sha256(snapshotBytes) !== expected) return fail('SNAPSHOT_HASH_MISMATCH', 'the snapshot bytes do not match the hash the Worker recorded');
+
+  const snap = JSON.parse(new TextDecoder().decode(snapshotBytes));
+  if (snap.runId !== runId) return fail('SNAPSHOT_RUN_MISMATCH', 'the snapshot belongs to a different run');
+  const check = validateTimeline(snap.timeline);
+  if (!check.ok) return fail('SNAPSHOT_INVALID', formatProblems(check.problems.filter((p) => p.severity === 'error')));
+
+  const task = createTask({projectId: snap.projectId, projectName: snap.projectName, timeline: snap.timeline, ratio: snap.ratio || ratio});
+  let last = 0;
+  const final = await renderTask({...task, state: 'running'}, {onProgress: ({progress}) => { if (progress - last >= 20) { last = progress; report(runId, {status: 'running', progress}); } }});
+  if (final.state !== 'done') return fail(final.error?.code || 'RENDER_FAILED', final.error?.message || 'render failed');
+
+  const bytes = readFileSync(task.outputPath);
+  const sha = sha256(bytes);
+  const up = await fetch(`${base}/api/runner/upload?runId=${encodeURIComponent(runId)}`, {method: 'PUT', headers: {'x-sha256': sha, 'x-signature': hmac(`upload:${runId}:${sha}`)}, body: bytes});
+  if (up.status === 413) return fail('UPLOAD_TOO_BIG', 'the Worker refused the MP4: it is over the deployment size cap');
+  if (!up.ok) return fail('UPLOAD_FAILED', `upload returned ${up.status}`);
+  const {r2Key} = await up.json();
+  return report(runId, {status: 'done', r2Key, bytes: bytes.length, renderSeconds: final.renderSeconds});
+}
+
+const loopArg = process.argv.indexOf('--loop');
+const loopSeconds = loopArg > -1 ? Math.max(5, Number(process.argv[loopArg + 1]) || 60) : 0;
+
+if (RUN_ID) {
+  const ok = await renderRun(RUN_ID);
+  process.exit(ok ? 0 : 1);
+}
+
+do {
+  const run = await claimNext();
+  if (run) {
+    const ok = await renderRun(run.id, run.ratio);
+    if (!ok && !loopSeconds) process.exit(1);
+  } else if (!loopSeconds) {
+    console.log('no queued run');
+    process.exit(0);
+  }
+  if (loopSeconds) await new Promise((r) => setTimeout(r, loopSeconds * 1000));
+} while (loopSeconds);

@@ -1,4 +1,5 @@
-// Callback signature: hex HMAC-SHA256 over the raw request body.
+// Callback signature: hex HMAC-SHA256 over the exact raw request body.
+// Comparison is constant-time over the decoded bytes, not the hex strings.
 const enc = new TextEncoder();
 
 async function keyFrom(secret) {
@@ -11,11 +12,19 @@ export async function sign(secret, body) {
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const hexToBytes = (hex) => {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(hex)) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+};
+
 export async function verify(secret, body, signature) {
-  if (!signature) return false;
-  const expected = await sign(secret, body);
-  if (expected.length !== signature.length) return false;
+  const given = hexToBytes(signature || '');
+  if (!given) return false;
+  const expected = hexToBytes(await sign(secret, body));
+  if (!expected || expected.length !== given.length) return false;
   let diff = 0;
-  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
+  for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ given[i];
   return diff === 0;
 }

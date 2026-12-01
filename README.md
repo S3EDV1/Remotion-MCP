@@ -68,4 +68,41 @@ your projects, queues renders and shows run history from that deployment. The se
 configured unless the deployment really has it. Clear the URL to go back to the local server. The URL
 and password live in that browser only.
 
+**Caps and the kill switch.** All server-side, so a client cannot raise them:
+
+| env var | default | what it stops |
+| --- | --- | --- |
+| `MAX_DURATION_SEC` | 180 | a timeline longer than this is refused before a run exists |
+| `MAX_SCENES` | 40 | too many scenes |
+| `MAX_OUTPUT_BYTES` | 100 MB | an MP4 larger than this (enforced while the upload streams, not after) |
+| `MAX_DAILY_RENDERS` | 20 | more than this many runs in a rolling 24 hours |
+| `RENDER_KILL_SWITCH` | off | set `true` to refuse every new render |
+| `RETENTION_DAYS` | 30 | runs older than this are deleted by `POST /api/maintenance/cleanup` |
+
+One render runs at a time: the run row is inserted with a single conditional statement, so a
+second request gets `409 RENDER_ACTIVE` instead of a second render. A run that could not be
+dispatched is marked `failed` with `NOT_DISPATCHED`, so it never holds that slot.
+Rendering is refused (`403 GATE_REQUIRED`) unless `APP_PASSWORD` is set, or you set
+`ALLOW_OPEN=true` on purpose.
+
+**Run the renderer anywhere.** `scripts/cloud-render.mjs` is a plain Node script: GitHub Actions
+is only one way to start it. It needs `API_URL` and `CALLBACK_SECRET`, never Cloudflare keys.
+
+    # 1. GitHub Actions (the workflow dispatches it for you)
+    #    .github/workflows/render.yml, started by the Worker's dispatch call.
+
+    # 2. One run by hand, from anywhere with Node 22
+    API_URL=https://your-worker.example CALLBACK_SECRET=... RUN_ID=run-... node scripts/cloud-render.mjs
+
+    # 3. A VPS or a personal machine: claim whatever is queued, then exit
+    API_URL=https://your-worker.example CALLBACK_SECRET=... node scripts/cloud-render.mjs
+
+    # 4. Keep claiming, every 60 seconds (systemd timer, cron @reboot, or this loop)
+    API_URL=https://your-worker.example CALLBACK_SECRET=... node scripts/cloud-render.mjs --loop 60
+
+The claim route is `POST /api/runner/claim`, signed with `CALLBACK_SECRET` and a fresh `x-ts`, and
+it moves one queued run to `dispatched` with a conditional update, so two runners never take the
+same run. Whatever starts it, the runner verifies the snapshot hash before rendering and reports
+through the same signed callbacks.
+
 **Database choice:** this project uses Cloudflare D1. Another SQLite-style database such as Turso could work as a replacement, but that would be a code change and is not supported today.
