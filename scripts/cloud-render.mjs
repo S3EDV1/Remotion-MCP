@@ -46,6 +46,18 @@ async function claimNext() {
 }
 
 async function renderRun(runId, ratioFromRun) {
+  try {
+    return await renderRunInner(runId, ratioFromRun);
+  } catch (e) {
+    // anything thrown in here still has to reach the Worker, or the run sits active
+    const message = String(e?.message || e).slice(0, 500);
+    console.error('RENDER_CRASH', message);
+    await report(runId, {status: 'failed', error: {code: 'RENDER_CRASH', message}});
+    return false;
+  }
+}
+
+async function renderRunInner(runId, ratioFromRun) {
   const ratio = ratioFromRun || RATIO || '9x16';
   const fail = async (code, message) => { console.error(code, message); await report(runId, {status: 'failed', error: {code, message: String(message).slice(0, 500)}}); return false; };
 

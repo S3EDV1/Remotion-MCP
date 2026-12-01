@@ -13,6 +13,9 @@ export function limits(env) {
     maxOutputBytes: num(env.MAX_OUTPUT_BYTES, 50 * 1024 * 1024),
     maxSnapshotBytes: num(env.MAX_SNAPSHOT_BYTES, 2 * 1024 * 1024),
     maxAssetBytes: num(env.MAX_ASSET_BYTES, 25 * 1024 * 1024),
+    maxStorageBytes: num(env.MAX_STORAGE_BYTES, 2 * 1024 * 1024 * 1024),
+    staleRunMinutes: num(env.STALE_RUN_MINUTES, 45),
+    staleQueuedMinutes: num(env.STALE_QUEUED_MINUTES, 120),
     maxDailyRenders: num(env.MAX_DAILY_RENDERS, 20),     // rolling 24 hours
     retentionDays: num(env.RETENTION_DAYS, 30),
     callbackWindowSec: num(env.CALLBACK_WINDOW_SEC, 600),

@@ -9,7 +9,8 @@ import {gateOk} from './gate.mjs';
 import {verify} from './hmac.mjs';
 import {setupReport} from './setup.mjs';
 import {limits, timelineCost, publicLimits, ACTIVE_STATUSES} from './limits.mjs';
-import {cleanup} from './retention.mjs';
+import {cleanup, storageUsed} from './retention.mjs';
+import {reapStale, failQueued} from './reaper.mjs';
 import {validateTimeline as coreValidate} from '../../core/validate.mjs';
 const newId = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 import {registry} from './nodes.mjs';
@@ -79,19 +80,44 @@ async function updateProject(request, env, id) {
   return json({ok: true, updated: true});
 }
 
+// An uploaded file is served back from the app's own origin, so only formats we
+// are willing to hand to a browser are accepted, and the cap is checked before
+// the multipart body is parsed, not after.
+const ASSET_TYPES = new Map([
+  ['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp'], ['image/gif', 'gif'],
+  ['audio/mpeg', 'mp3'], ['audio/wav', 'wav'], ['audio/x-wav', 'wav'], ['audio/mp4', 'm4a'], ['audio/x-m4a', 'm4a'],
+]);
+
 async function uploadAsset(request, env) {
+  const lim = limits(env);
+  const declared = Number(request.headers.get('content-length') || 0);
+  if (declared > lim.maxAssetBytes) {
+    return bad(`asset is larger than the ${lim.maxAssetBytes} byte cap`, 413, {code: 'TOO_BIG'});
+  }
   const form = await request.formData().catch(() => null);
   const file = form?.get('file');
   if (!file || typeof file === 'string') return bad('file is required');
+  const type = String(file.type || '').toLowerCase();
+  if (!ASSET_TYPES.has(type)) {
+    return bad(`unsupported file type ${type || '(none)'}: allowed are png, jpeg, webp, gif, mp3, wav, m4a`, 415, {code: 'BAD_TYPE'});
+  }
   const bytes = await file.arrayBuffer();
+  if (bytes.byteLength > lim.maxAssetBytes) return bad(`asset is larger than the ${lim.maxAssetBytes} byte cap`, 413, {code: 'TOO_BIG'});
+
+  // storage ceiling: assets plus finished videos, so a deployment cannot fill R2
+  const used = await storageUsed(env);
+  if (used.assets + used.videos + bytes.byteLength > lim.maxStorageBytes) {
+    return bad(`storage ceiling reached (${lim.maxStorageBytes} bytes): delete something before uploading`, 507, {code: 'STORAGE_FULL', used});
+  }
+
   const id = newId('ast');
   const safeName = String(file.name || 'file').replace(/[^\w.\-]+/g, '_').slice(-60);
   const key = `assets/${id}/${safeName}`;
-  await env.BUCKET.put(key, bytes, {httpMetadata: {contentType: file.type || 'application/octet-stream'}});
+  await env.BUCKET.put(key, bytes, {httpMetadata: {contentType: type}});
   const hash = await sha256Hex(bytes);
   await env.DB.prepare('INSERT INTO assets (id, key, name, mime, bytes, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, key, safeName, file.type || 'application/octet-stream', bytes.byteLength, hash, now()).run();
-  return json({ok: true, asset: {id, key, name: safeName, mime: file.type, bytes: bytes.byteLength, sha256: hash}}, 201);
+    .bind(id, key, safeName, type, bytes.byteLength, hash, now()).run();
+  return json({ok: true, asset: {id, key, name: safeName, mime: type, bytes: bytes.byteLength, sha256: hash}}, 201);
 }
 
 async function getAsset(env, id) {
@@ -99,7 +125,12 @@ async function getAsset(env, id) {
   if (!row) return bad('asset not found', 404);
   const obj = await env.BUCKET.get(row.key);
   if (!obj) return bad('asset bytes are missing from R2', 410);
-  return new Response(obj.body, {headers: {'content-type': row.mime || 'application/octet-stream', 'cache-control': 'private, max-age=3600'}});
+  return new Response(obj.body, {headers: {
+    'content-type': row.mime || 'application/octet-stream',
+    'cache-control': 'private, max-age=3600',
+    'x-content-type-options': 'nosniff',
+    'content-disposition': `inline; filename="${String(row.key || 'asset').split('/').pop().replace(/[^\w.\-]+/g, '_')}"`,
+  }});
 }
 
 async function dispatchRender(env, {runId, ratio}) {
@@ -137,6 +168,8 @@ async function requestRender(request, env, projectId, baseUrl) {
   }
   if (lim.killed) return bad('renders are switched off on this deployment (RENDER_KILL_SWITCH)', 503, {code: 'KILL_SWITCH'});
   const mode = renderMode(env);
+  // A runner that vanished must not hold the slot: reap before deciding.
+  await reapStale(env, {activeMinutes: lim.staleRunMinutes, queuedMinutes: lim.staleQueuedMinutes});
 
   const body = await request.json().catch(() => ({}));
   const ratio = String(body.ratio || '9x16');
@@ -414,6 +447,20 @@ async function runnerClaim(request, env) {
   return json({ok: true, run: {id: next.id, ratio: next.ratio, projectId: next.project_id}});
 }
 
+// Cancel: a run the owner no longer wants. Only an in-flight run can be cancelled.
+async function cancelRun(env, id) {
+  const run = await env.DB.prepare('SELECT id, status, video_key FROM runs WHERE id = ?').bind(id).first();
+  if (!run) return bad('run not found', 404);
+  if (!ACTIVE_STATUSES.includes(run.status)) return bad(`this run is ${run.status}: only a queued, dispatched or running run can be cancelled`, 409, {code: 'BAD_STATE'});
+  const upd = await env.DB.prepare(`UPDATE runs SET status='failed', error_code='CANCELLED', error_message=?, updated_at=? WHERE id=? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')})`)
+    .bind('cancelled by the owner', now(), id, ...ACTIVE_STATUSES).run();
+  if (!changed(upd)) return bad('the run changed state before the cancel landed', 409, {code: 'BAD_STATE'});
+  if (run.video_key && env.BUCKET?.delete) await env.BUCKET.delete(run.video_key);
+  await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(newId('evt'), id, 'run.cancelled', '{}', now()).run();
+  return json({ok: true, runId: id, status: 'failed', code: 'CANCELLED'});
+}
+
 async function listRuns(env, projectId) {
   const q = projectId
     ? env.DB.prepare('SELECT * FROM runs WHERE project_id = ? ORDER BY created_at DESC LIMIT 50').bind(projectId)
@@ -435,10 +482,25 @@ async function getVideo(env, id) {
   if (!run?.video_key) return bad('this run has no video yet', 404);
   const obj = await env.BUCKET.get(run.video_key);
   if (!obj) return bad('video bytes are missing from R2', 410);
-  return new Response(obj.body, {headers: {'content-type': 'video/mp4', 'cache-control': 'private, max-age=3600'}});
+  return new Response(obj.body, {headers: {
+    'content-type': 'video/mp4',
+    'cache-control': 'private, max-age=3600',
+    'x-content-type-options': 'nosniff',
+    'content-disposition': `inline; filename="${id}.mp4"`,
+  }});
 }
 
 export default {
+  // Cron (see wrangler.toml): retention and stale-run reaping on their own, with
+  // no request from anyone.
+  async scheduled(event, env) {
+    const lim = limits(env);
+    const killed = lim.killed ? await failQueued(env) : {failed: 0};
+    const reaped = await reapStale(env, {activeMinutes: lim.staleRunMinutes, queuedMinutes: lim.staleQueuedMinutes});
+    const cleaned = await cleanup(env, {days: lim.retentionDays});
+    console.log('scheduled maintenance', JSON.stringify({killSwitch: killed, reaped, cleanup: cleaned}));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -465,7 +527,13 @@ export default {
     if (path === '/api/projects' && method === 'POST') return createProject(request, env);
     if (path === '/api/assets' && method === 'POST') return uploadAsset(request, env);
     if (path === '/api/runs' && method === 'GET') return listRuns(env, url.searchParams.get('project'));
-    if (path === '/api/maintenance/cleanup' && method === 'POST') return json({ok: true, ...(await cleanup(env, {days: limits(env).retentionDays}))});
+    if (path === '/api/maintenance/cleanup' && method === 'POST') {
+      const lim = limits(env);
+      const killed = lim.killed ? await failQueued(env) : {failed: 0};
+      const reaped = await reapStale(env, {activeMinutes: lim.staleRunMinutes, queuedMinutes: lim.staleQueuedMinutes});
+      const cleaned = await cleanup(env, {days: lim.retentionDays});
+      return json({ok: true, killSwitch: killed, reaped, cleanup: cleaned});
+    }
 
     const assetMatch = path.match(/^\/api\/assets\/([\w-]+)$/);
     if (assetMatch) return getAsset(env, assetMatch[1]);
@@ -474,6 +542,8 @@ export default {
     if (projectMatch && method === 'PUT') return updateProject(request, env, projectMatch[1]);
     const renderMatch = path.match(/^\/api\/projects\/([\w-]+)\/render$/);
     if (renderMatch && method === 'POST') return requestRender(request, env, renderMatch[1], url.origin);
+    const cancelMatch = path.match(/^\/api\/runs\/([\w-]+)\/cancel$/);
+    if (cancelMatch && method === 'POST') return cancelRun(env, cancelMatch[1]);
     const runMatch = path.match(/^\/api\/runs\/([\w-]+)$/);
     if (runMatch) return getRun(env, runMatch[1]);
     const videoMatch = path.match(/^\/api\/runs\/([\w-]+)\/video$/);

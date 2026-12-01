@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import worker from '../src/index.mjs';
 import {sign} from '../src/hmac.mjs';
 import {cleanup} from '../src/retention.mjs';
+import {reapStale} from '../src/reaper.mjs';
 import {mkEnv, makeDB, makeBucket} from './helpers.mjs';
 
 const BASE = 'https://api.test';
@@ -307,4 +308,95 @@ test('a runner that is not GitHub Actions claims the next queued run, exactly on
   const run = await (await call(env, `/api/runs/${id}`)).json();
   assert.equal(run.run.status, 'dispatched');
   assert.equal(run.run.dispatch, 'claimed-by-runner');
+});
+
+test('asset upload: type allowlist, size cap, storage ceiling, and safe serving headers', async () => {
+  const env = mkEnv();
+  const form = (name, type, bytes) => { const fd = new FormData(); fd.append('file', new File([new Uint8Array(bytes)], name, {type})); return fd; };
+
+  const html = await call(env, '/api/assets', {method: 'POST', raw: form('x.html', 'text/html', [60, 104, 116, 109, 108, 62])});
+  assert.equal(html.status, 415);
+  assert.equal((await html.json()).code, 'BAD_TYPE');
+
+  const svg = await call(env, '/api/assets', {method: 'POST', raw: form('x.svg', 'image/svg+xml', [60, 115, 118, 103, 62])});
+  assert.equal(svg.status, 415);
+
+  const okPng = await call(env, '/api/assets', {method: 'POST', raw: form('p.png', 'image/png', [137, 80, 78, 71])});
+  assert.equal(okPng.status, 201);
+  const {asset} = await okPng.json();
+  const served = await call(env, `/api/assets/${asset.id}`);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(served.headers.get('content-disposition') || '', /^inline; filename="/);
+
+  const small = mkEnv({MAX_ASSET_BYTES: '4'});
+  assert.equal((await call(small, '/api/assets', {method: 'POST', raw: form('big.png', 'image/png', new Array(8).fill(1))})).status, 413);
+
+  const full = mkEnv({MAX_STORAGE_BYTES: '4'});
+  const ceiling = await call(full, '/api/assets', {method: 'POST', raw: form('p.png', 'image/png', new Array(8).fill(1))});
+  assert.equal(ceiling.status, 507);
+  assert.equal((await ceiling.json()).code, 'STORAGE_FULL');
+});
+
+test('cancel: an in-flight run can be cancelled, a finished one cannot', async () => {
+  const env = mkEnv();
+  const live = await seedRun(env, 'running');
+  const c = await call(env, `/api/runs/${live.id}/cancel`, {method: 'POST'});
+  assert.equal(c.status, 200);
+  const after = await (await call(env, `/api/runs/${live.id}`)).json();
+  assert.equal(after.run.status, 'failed');
+  assert.equal(after.run.error_code, 'CANCELLED');
+  const again = await call(env, `/api/runs/${live.id}/cancel`, {method: 'POST'});
+  assert.equal(again.status, 409);
+});
+
+test('stale reaper: an abandoned active run fails and frees the slot, a fresh one is left alone', async () => {
+  const env = mkEnv();
+  const old = await seedRun(env, 'running', {ageMs: 60 * 60 * 1000});
+  const fresh = await seedRun(env, 'running');
+  const staleQueued = await seedRun(env, 'queued', {ageMs: 3 * 60 * 60 * 1000});
+  const out = await reapStale(env, {activeMinutes: 45, queuedMinutes: 120});
+  assert.deepEqual(out.failed, [old.id]);
+  assert.deepEqual(out.queuedFailed, [staleQueued.id]);
+  const freshRun = await (await call(env, `/api/runs/${fresh.id}`)).json();
+  assert.equal(freshRun.run.status, 'running');
+  const oldRun = await (await call(env, `/api/runs/${old.id}`)).json();
+  assert.equal(oldRun.run.status, 'failed');
+  assert.equal(oldRun.run.error_code, 'STALE');
+});
+
+test('kill switch drains queued runs, and the maintenance route reaps and cleans', async () => {
+  const env = mkEnv({RENDER_KILL_SWITCH: 'true'});
+  const q = await seedRun(env, 'queued');
+  const m = await call(env, '/api/maintenance/cleanup', {method: 'POST'});
+  assert.equal(m.status, 200);
+  const body = await m.json();
+  assert.equal(body.killSwitch.failed, 1);
+  const after = await (await call(env, `/api/runs/${q.id}`)).json();
+  assert.equal(after.run.status, 'failed');
+  assert.equal(after.run.error_code, 'KILL_SWITCH');
+  assert.ok(body.cleanup && typeof body.cleanup.runsDeleted === 'number');
+});
+
+test('dispatch body carries exactly the inputs render.yml declares', async () => {
+  const yml = readFileSync(new URL('../../.github/workflows/render.yml', import.meta.url), 'utf8');
+  const declared = [...yml.matchAll(/^ {6}([a-z_][a-z0-9_]*):$/gm)].map((m) => m[1]);
+  assert.deepEqual(declared.sort(), ['ratio', 'run_id']);
+
+  const env = mkEnv({GITHUB_TOKEN: 'ghp_fake', RENDER_REPO: 'me/repo', RENDER_WORKFLOW: 'render.yml'});
+  const {project} = await (await call(env, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { seen.push({url: String(url), body: JSON.parse(init.body)}); return new Response('{}', {status: 204}); };
+  try {
+    const r = await call(env, `/api/projects/${project.id}/render`, {method: 'POST', body: {ratio: '16x9'}});
+    assert.equal(r.status, 202);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].url, /actions\/workflows\/render\.yml\/dispatches$/);
+  assert.deepEqual(Object.keys(seen[0].body.inputs).sort(), declared.sort());
+  assert.equal(seen[0].body.inputs.ratio, '16x9');
+  assert.match(seen[0].body.inputs.run_id, /^run-/);
 });

@@ -74,10 +74,23 @@ and password live in that browser only.
 | --- | --- | --- |
 | `MAX_DURATION_SEC` | 180 | a timeline longer than this is refused before a run exists |
 | `MAX_SCENES` | 40 | too many scenes |
-| `MAX_OUTPUT_BYTES` | 100 MB | an MP4 larger than this (enforced while the upload streams, not after) |
+| `MAX_OUTPUT_BYTES` | 50 MB | an MP4 larger than this (enforced while the upload streams, not after) |
+| `MAX_ASSET_BYTES` | 25 MB | one uploaded image or audio file |
+| `MAX_STORAGE_BYTES` | 2 GB | assets plus finished videos together |
+| `STALE_RUN_MINUTES` | 45 | an active run with no runner report for this long becomes `failed` / `STALE` |
+| `STALE_QUEUED_MINUTES` | 120 | a queued run nobody claimed for this long becomes `failed` / `STALE` |
 | `MAX_DAILY_RENDERS` | 20 | more than this many runs in a rolling 24 hours |
 | `RENDER_KILL_SWITCH` | off | set `true` to refuse every new render |
-| `RETENTION_DAYS` | 30 | runs older than this are deleted by `POST /api/maintenance/cleanup` |
+| `RETENTION_DAYS` | 30 | runs, snapshots and unreferenced assets older than this are deleted |
+
+`RENDER_MODE` picks how a deployment starts renders: `actions` (default) dispatches the workflow,
+`runner` leaves every run queued for a runner you start yourself. One mode per deployment.
+
+`POST /api/runs/<id>/cancel` cancels a queued, dispatched or running run (it becomes
+`failed` / `CANCELLED`). `POST /api/maintenance/cleanup` drains the queue when the kill switch is on,
+reaps stale runs and deletes expired runs, snapshots and assets; the `wrangler.toml` cron trigger
+runs the same maintenance once a day. Uploaded assets must be png, jpeg, webp, gif, mp3, wav or m4a,
+are served with `x-content-type-options: nosniff` and a `content-disposition` filename.
 
 One render runs at a time: the run row is inserted with a single conditional statement, so a
 second request gets `409 RENDER_ACTIVE` instead of a second render. A run that could not be

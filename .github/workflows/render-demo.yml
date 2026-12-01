@@ -2,7 +2,12 @@ name: Render demo video (manual)
 on:
   workflow_dispatch:
     inputs:
-      timeline: {description: 'Timeline JSON path', default: 'timelines/instinct-ar.json'}
+      timeline:
+        description: 'Timeline JSON path under timelines/'
+        default: 'timelines/instinct-ar.json'
+        type: string
+permissions:
+  contents: read
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -12,16 +17,35 @@ jobs:
       matrix:
         ratio: ['9x16', '16x9', '1x1', '4x5']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: {node-version: 22, cache: npm}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
       - run: npm ci || npm install
       - name: Install Chrome deps
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 libxkbcommon0 libxdamage1 libasound2t64 || true
       - name: Render
+        env:
+          TIMELINE: ${{ inputs.timeline }}
+          RATIO: ${{ matrix.ratio }}
         run: |
+          set -euo pipefail
+          TIMELINE="${TIMELINE:-timelines/instinct-ar.json}"
+          # no input reaches the shell unchecked: a path only, no flags, no shell words
+          case "$TIMELINE" in
+            timelines/*.json) ;;
+            *) echo "timeline must be a path under timelines/ ending in .json"; exit 2 ;;
+          esac
+          case "$TIMELINE" in
+            *[!A-Za-z0-9/_.-]*) echo "timeline path has characters outside A-Za-z0-9/_.-"; exit 2 ;;
+          esac
+          case "$RATIO" in
+            9x16|16x9|1x1|4x5) ;;
+            *) echo "bad ratio"; exit 2 ;;
+          esac
           START=$(date +%s)
-          node scripts/render.mjs --timeline "${{ inputs.timeline || 'timelines/instinct-ar.json' }}" --ratio "${{ matrix.ratio }}" --out out/video.mp4
-          echo "${{ matrix.ratio }} render_seconds=$(( $(date +%s) - START ))" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+          node scripts/render.mjs --timeline "$TIMELINE" --ratio "$RATIO" --out out/video.mp4
+          echo "$RATIO render_seconds=$(( $(date +%s) - START ))" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: {name: 'video-${{ matrix.ratio }}', path: out/video.mp4, retention-days: 14, if-no-files-found: error}

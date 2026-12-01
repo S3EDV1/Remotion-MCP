@@ -19,6 +19,17 @@ RENDER_REPO = "YOUR_GITHUB_USER/YOUR_RENDER_REPO"
 RENDER_WORKFLOW = "render.yml"
 RENDER_REF = "main"
 
+# RENDER_MODE: "actions" dispatches the workflow, "runner" leaves runs queued for
+# a runner on your own machine that claims them (see README).
+# Optional caps (defaults shown): MAX_DURATION_SEC 180, MAX_SCENES 40,
+# MAX_OUTPUT_BYTES 50 MB, MAX_ASSET_BYTES 25 MB, MAX_STORAGE_BYTES 2 GB,
+# MAX_DAILY_RENDERS 20, RETENTION_DAYS 30, STALE_RUN_MINUTES 45.
+# ALLOW_OPEN=true lets an open deployment render; RENDER_KILL_SWITCH=true stops renders.
+
+[triggers]
+# Retention + stale-run reaping once a day. `wrangler deploy` picks this up.
+crons = ["17 3 * * *"]
+
 # Secrets (never commit): set with `npx wrangler secret put NAME`
 #   APP_PASSWORD              optional shared password; leave unset to keep the app open
 #   CALLBACK_SECRET           shared HMAC secret with the render workflow

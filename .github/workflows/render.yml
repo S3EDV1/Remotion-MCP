@@ -68,3 +68,17 @@ jobs:
             *) echo "the RENDER_CALLBACK_URL repository variable is not set"; exit 2 ;;
           esac
           node scripts/cloud-render.mjs
+      - name: Report a failure to the Worker
+        if: failure()
+        env:
+          API_URL: ${{ vars.RENDER_CALLBACK_URL }}
+          RUN_ID: ${{ inputs.run_id }}
+          CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
+          FAIL_CODE: WORKFLOW_FAILED
+        run: |
+          set -euo pipefail
+          case "$RUN_ID" in
+            run-*) ;;
+            *) exit 0 ;;
+          esac
+          node scripts/cloud-report-failed.mjs || true
