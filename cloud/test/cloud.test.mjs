@@ -537,3 +537,49 @@ test('login from a foreign Origin is refused, and a closed gate refuses login to
   const closed = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret'};
   assert.equal((await call(closed, '/api/login', {method: 'POST', body: {password: 'x'}})).status, 503);
 });
+
+// ---- retention: an orphan snapshot may be a render being created right now
+async function seedSnapshot(env, ageMs) {
+  const prj = `prj-${crypto.randomUUID()}`;
+  const snp = `snp-${crypto.randomUUID()}`;
+  const key = `snapshots/${snp}.json`;
+  const ts = new Date(Date.now() - ageMs).toISOString();
+  await env.DB.prepare('INSERT INTO projects (id, name, timeline, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').bind(prj, 'p', JSON.stringify(TL), ts, ts).run();
+  await env.BUCKET.put(key, new Uint8Array([1, 2, 3]), {});
+  await env.DB.prepare('INSERT INTO snapshots (id, project_id, r2_key, sha256, created_at) VALUES (?, ?, ?, ?, ?)').bind(snp, prj, key, 'x', ts).run();
+  return {prj, snp, key};
+}
+
+test('retention keeps a fresh orphan snapshot (a render being created) and removes an old one', async () => {
+  const env = mkEnv();
+  const fresh = await seedSnapshot(env, 60 * 1000);
+  const stale = await seedSnapshot(env, 2 * 3600 * 1000);
+  const out = await cleanup(env, {days: 30});
+  assert.equal(out.snapshotsDeleted, 1);
+  assert.ok(env.BUCKET._m.has(fresh.key), 'a one-minute-old snapshot is not an orphan yet');
+  assert.ok(!env.BUCKET._m.has(stale.key), 'a two-hour-old orphan is deleted');
+  assert.ok(await env.DB.prepare('SELECT id FROM snapshots WHERE id = ?').bind(fresh.snp).first());
+  assert.equal(await env.DB.prepare('SELECT id FROM snapshots WHERE id = ?').bind(stale.snp).first(), null);
+});
+
+test('retention re-checks before deleting: a run that claims the snapshot after the scan keeps it', async () => {
+  const env = mkEnv();
+  const s = await seedSnapshot(env, 2 * 3600 * 1000);
+  const real = env.DB;
+  // after the orphan scan returns, a run is created on that snapshot (the race)
+  env.DB = {prepare: (sql) => {
+    const st = real.prepare(sql);
+    if (!/FROM snapshots s WHERE/.test(sql)) return st;
+    return {bind: (...a) => { const b = st.bind(...a); return {all: async () => {
+      const r = await b.all();
+      const ts = new Date().toISOString();
+      await real.prepare('INSERT INTO runs (id, project_id, snapshot_id, status, ratio, progress, dispatch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)')
+        .bind(`run-${crypto.randomUUID()}`, s.prj, s.snp, 'queued', '9x16', 'pending', ts, ts).run();
+      return r;
+    }}; }};
+  }};
+  const out = await cleanup(env, {days: 30});
+  assert.equal(out.snapshotsDeleted, 0, 'nothing deleted');
+  assert.ok(env.BUCKET._m.has(s.key), 'the object is still there');
+  assert.ok(await real.prepare('SELECT id FROM snapshots WHERE id = ?').bind(s.snp).first(), 'and so is the row');
+});

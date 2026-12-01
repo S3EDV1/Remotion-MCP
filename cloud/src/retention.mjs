@@ -2,6 +2,8 @@
 // Runs that are still active are never touched, whatever their age.
 import {ACTIVE_STATUSES} from './limits.mjs';
 
+export const SNAPSHOT_GRACE_MS = 60 * 60 * 1000;
+
 const placeholders = ACTIVE_STATUSES.map(() => '?').join(',');
 
 // Asset ids any saved project still points at. Read in JS because the timeline
@@ -33,10 +35,21 @@ export async function cleanup(env, {days = 30, now = new Date()} = {}) {
     await env.DB.prepare('DELETE FROM runs WHERE id = ?').bind(row.id).run();
     deleted += 1;
   }
-  const orphan = await env.DB.prepare('SELECT id, r2_key FROM snapshots WHERE id NOT IN (SELECT snapshot_id FROM runs) LIMIT 200').all();
+  // A snapshot is written before its run row, so a snapshot with no run can be a render that is
+  // being created right now. Only snapshots older than the grace period count as orphans, and
+  // the delete re-checks, in one statement, that no run has picked the snapshot up since.
+  const graceCutoff = new Date(now.getTime() - SNAPSHOT_GRACE_MS).toISOString();
+  const orphan = await env.DB.prepare(
+    'SELECT id, r2_key FROM snapshots s WHERE s.created_at < ? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.snapshot_id = s.id) LIMIT 200',
+  ).bind(graceCutoff).all();
+  let snapshotsDeleted = 0;
   for (const row of orphan.results || []) {
+    const gone = await env.DB.prepare(
+      'DELETE FROM snapshots WHERE id = ? AND created_at < ? AND NOT EXISTS (SELECT 1 FROM runs WHERE snapshot_id = ?)',
+    ).bind(row.id, graceCutoff, row.id).run();
+    if (!Number(gone?.meta?.changes ?? gone?.changes ?? 0)) continue; // a run claimed it: keep the object
     if (env.BUCKET?.delete) { await env.BUCKET.delete(row.r2_key); objects += 1; }
-    await env.DB.prepare('DELETE FROM snapshots WHERE id = ?').bind(row.id).run();
+    snapshotsDeleted += 1;
   }
 
   // assets: keep anything a project still points at, drop the rest once it is old
@@ -53,7 +66,7 @@ export async function cleanup(env, {days = 30, now = new Date()} = {}) {
 
   return {
     ok: true, cutoff, runsDeleted: deleted, objectsDeleted: objects,
-    snapshotsDeleted: (orphan.results || []).length, assetsDeleted, bytesFreed,
+    snapshotsDeleted, assetsDeleted, bytesFreed,
   };
 }
 
