@@ -1,0 +1,724 @@
+diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
+new file mode 100644
+index 0000000..6d60112
+--- /dev/null
++++ b/.github/workflows/test.yml
+@@ -0,0 +1,24 @@
++name: test
++on:
++  push:
++    branches: [main, editor-port]
++  pull_request:
++permissions:
++  contents: read
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
++      - run: npm ci
++      - name: Cloud Worker tests (no Cloudflare account needed)
++        run: npm run test:cloud
++      - name: Browser and server tests
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 libxkbcommon0 libxdamage1 libasound2t64 fonts-noto-core || true
++          npm test
+diff --git a/README.md b/README.md
+index dddb4d5..6e42b8b 100644
+--- a/README.md
++++ b/README.md
+@@ -49,14 +49,15 @@ name, id and secret is yours. Free Cloudflare plan is enough to start.
+ 4. `npx wrangler d1 execute remotion-mcp --remote --file schema.sql`.
+ 5. Set secrets: `npx wrangler secret put CALLBACK_SECRET` and `GITHUB_TOKEN`
+    (fine-grained, Actions write on your render repo only). Set `RENDER_REPO` in `wrangler.toml`.
+-   Optional: `npx wrangler secret put APP_PASSWORD` to protect your URL (see Access).
++   Required in practice: `npx wrangler secret put APP_PASSWORD` (without it, or `ALLOW_OPEN=true`, the API stays closed; see Access).
+ 6. `npx wrangler deploy`.
+ 
+ Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
+ Tests (no Cloudflare account needed): `npm run test:cloud`.
+ 
+-**Access:** there are no accounts or login. One optional shared password: set `APP_PASSWORD` and
+-every API call must send it in the `x-app-password` header; leave it unset and the app is open.
++**Access:** there are no accounts or login. One shared password: set `APP_PASSWORD` and
++every API call must send it in the `x-app-password` header. Leave it unset and the API refuses
++everything unless you set `ALLOW_OPEN=true` to run open on purpose.
+ It exists so a stranger who finds your URL cannot burn your GitHub Actions minutes.
+ No shared data between deployments.
+ Without a render-repo token the API says `not-dispatched` honestly and keeps the run queued.
+@@ -95,8 +96,9 @@ are served with `x-content-type-options: nosniff` and a `content-disposition` fi
+ One render runs at a time: the run row is inserted with a single conditional statement, so a
+ second request gets `409 RENDER_ACTIVE` instead of a second render. A run that could not be
+ dispatched is marked `failed` with `NOT_DISPATCHED`, so it never holds that slot.
+-Rendering is refused (`403 GATE_REQUIRED`) unless `APP_PASSWORD` is set, or you set
+-`ALLOW_OPEN=true` on purpose.
++With neither `APP_PASSWORD` nor `ALLOW_OPEN=true`, the cloud API refuses every call
++(`503 GATE_REQUIRED`) except the health check and the signed runner routes. Set a password, or
++set `ALLOW_OPEN=true` on purpose.
+ 
+ **Run the renderer anywhere.** `scripts/cloud-render.mjs` is a plain Node script: GitHub Actions
+ is only one way to start it. It needs `API_URL` and `CALLBACK_SECRET`, never Cloudflare keys.
+diff --git a/cloud/.dev.vars.example b/cloud/.dev.vars.example
+index a56e51d..10103e4 100644
+--- a/cloud/.dev.vars.example
++++ b/cloud/.dev.vars.example
+@@ -1,3 +1,4 @@
+-# APP_PASSWORD=optional-shared-password
++# Set APP_PASSWORD, or the API refuses every call. For a throwaway local run only: ALLOW_OPEN=true
++APP_PASSWORD=local-dev-password
+ CALLBACK_SECRET=long-random-string
+ GITHUB_TOKEN=
+diff --git a/cloud/src/gate.mjs b/cloud/src/gate.mjs
+index bbc95ad..98bdab1 100644
+--- a/cloud/src/gate.mjs
++++ b/cloud/src/gate.mjs
+@@ -1,8 +1,10 @@
+ // The only access check in the app. No accounts, no sessions.
+-// Off by default: when APP_PASSWORD is unset or empty, everything is open.
+-// To turn it on, set APP_PASSWORD. To turn it off, remove it.
++// Fails closed: with neither APP_PASSWORD nor ALLOW_OPEN=true, every /api route
++// except the health check and the HMAC-signed runner routes answers 503 GATE_REQUIRED.
++// An open deployment has to be asked for out loud (ALLOW_OPEN=true).
+ // The password travels in the `x-app-password` header only: never a query
+ // parameter, so it never lands in a URL, a log line or a Referer.
++import {validSession, readCookie, originOk} from './session.mjs';
+ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+ 
+ async function digest(value) {
+@@ -10,10 +12,20 @@ async function digest(value) {
+   return new Uint8Array(bytes);
+ }
+ 
++const flag = (v) => ['1', 'true', 'yes', 'on'].includes(String(v ?? '').trim().toLowerCase());
++
++// 'password' = a password is set; 'open' = no password and the owner said so; 'closed' = neither.
++export function gateMode(env) {
++  if (typeof env.APP_PASSWORD === 'string' ? env.APP_PASSWORD.length > 0 : Boolean(env.APP_PASSWORD)) return 'password';
++  return flag(env.ALLOW_OPEN) ? 'open' : 'closed';
++}
++
+ // Constant-time: compare fixed-length digests, never the raw strings.
+ export async function gateOk(request, env) {
++  const mode = gateMode(env);
++  if (mode === 'open') return true;
++  if (mode === 'closed') return false;
+   const want = env.APP_PASSWORD;
+-  if (!want) return true;
+   const got = request.headers.get('x-app-password') || '';
+   const [a, b] = await Promise.all([digest(got), digest(want)]);
+   let diff = a.length ^ b.length;
+@@ -22,3 +34,19 @@ export async function gateOk(request, env) {
+   await sleep(250); // slow down guessing; costs one worker request, not a render
+   return false;
+ }
++
++// Who is asking, and how. The password header (CLI, runner, scripts) and the session cookie
++// (browsers) are both accepted; a write that arrives on the cookie must also pass the Origin check.
++export async function authenticate(request, env, url) {
++  const mode = gateMode(env);
++  if (mode === 'open') return {ok: true, via: 'open'};
++  if (mode === 'closed') return {ok: false, code: 'GATE_REQUIRED'};
++  if (request.headers.get('x-app-password')) {
++    return (await gateOk(request, env)) ? {ok: true, via: 'header'} : {ok: false, code: 'BAD_PASSWORD'};
++  }
++  if (await validSession(env, readCookie(request))) {
++    return originOk(request, url) ? {ok: true, via: 'cookie'} : {ok: false, code: 'ORIGIN_MISMATCH'};
++  }
++  await sleep(250);
++  return {ok: false, code: 'AUTH_REQUIRED'};
++}
+diff --git a/cloud/src/index.mjs b/cloud/src/index.mjs
+index d7a202a..e8001a3 100644
+--- a/cloud/src/index.mjs
++++ b/cloud/src/index.mjs
+@@ -5,7 +5,8 @@
+ // Guardrails live here, server-side, because this is the only place a client
+ // cannot edit: one active render, duration/size/daily caps, a kill switch, and
+ // a signed callback that cannot be replayed.
+-import {gateOk} from './gate.mjs';
++import {gateOk, gateMode, authenticate} from './gate.mjs';
++import {issueSession, sessionCookie, SESSION_TTL_MS} from './session.mjs';
+ import {verify} from './hmac.mjs';
+ import {setupReport} from './setup.mjs';
+ import {limits, timelineCost, publicLimits, ACTIVE_STATUSES} from './limits.mjs';
+@@ -163,7 +164,7 @@ async function requestRender(request, env, projectId, baseUrl) {
+ 
+   // An open deployment is a stranger's render minutes. Rendering needs a gate,
+   // or an owner who said out loud that they accept an open one.
+-  if (!env.APP_PASSWORD && !lim.allowOpen) {
++  if (gateMode(env) === 'closed') {
+     return bad('set APP_PASSWORD before rendering, or set ALLOW_OPEN=true if you really want an open deployment', 403, {code: 'GATE_REQUIRED'});
+   }
+   if (lim.killed) return bad('renders are switched off on this deployment (RENDER_KILL_SWITCH)', 503, {code: 'KILL_SWITCH'});
+@@ -511,18 +512,43 @@ export default {
+ 
+     // mcp: false is a capability flag, not a failure: this Worker has no MCP surface yet,
+     // so the editor shows "not available on this host" instead of a broken tool list.
+-    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), mode: renderMode(env), caps: publicLimits(env), mcp: false});
++    if (path === '/api/health') return json({ok: true, gate: gateMode(env) === 'password', gateMode: gateMode(env), mode: renderMode(env), caps: publicLimits(env), mcp: false});
+     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
+     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
+     if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);
+ 
+-    // The one and only access check. Off unless APP_PASSWORD is set.
+-    if (path.startsWith('/api/') && !(await gateOk(request, env))) return bad('password required', 401);
++    // The one and only access check. Closed unless APP_PASSWORD or ALLOW_OPEN=true is set:
++    // a Worker that was deployed without either answers nothing, instead of everything.
++    if (path.startsWith('/api/')) {
++      if (gateMode(env) === 'closed') return bad('this deployment has no access gate: set APP_PASSWORD (recommended), or ALLOW_OPEN=true to run open on purpose', 503, {code: 'GATE_REQUIRED'});
++      // sign in: the password is checked here and never stored; the browser gets a session cookie
++      if (path === '/api/login' && method === 'POST') {
++        const url2 = url;
++        if (gateMode(env) === 'open') return json({ok: true, auth: 'open'});
++        if (request.headers.get('origin') && request.headers.get('origin') !== url2.origin) return bad('wrong origin', 403, {code: 'ORIGIN_MISMATCH'});
++        let body = {};
++        try { body = await request.json(); } catch { /* empty body: wrong password below */ }
++        if (typeof body?.password !== 'string' || !body.password) return bad('wrong password', 401, {code: 'BAD_PASSWORD'});
++        const fake = new Request(request.url, {headers: {'x-app-password': body.password}});
++        if (!(await gateOk(fake, env))) return bad('wrong password', 401, {code: 'BAD_PASSWORD'});
++        const value = await issueSession(env);
++        return json({ok: true, auth: 'password'}, 200, {'set-cookie': sessionCookie(value, SESSION_TTL_MS / 1000)});
++      }
++      if (path === '/api/logout' && method === 'POST') {
++        return json({ok: true}, 200, {'set-cookie': sessionCookie('', 0)});
++      }
++      const who = await authenticate(request, env, url);
++      if (path === '/api/session') return json({ok: true, auth: gateMode(env), signedIn: who.ok});
++      if (!who.ok) {
++        if (who.code === 'ORIGIN_MISMATCH') return bad('this request did not come from this site', 403, {code: 'ORIGIN_MISMATCH'});
++        return bad('password required', 401, {code: 'AUTH_REQUIRED'});
++      }
++    }
+ 
+     if (path === '/api/setup') {
+       const report = setupReport(env, {mode: renderMode(env)});
+       const lim = limits(env);
+-      return json({ok: true, ...report, renderReady: report.ready && (Boolean(env.APP_PASSWORD) || lim.allowOpen)});
++      return json({ok: true, ...report, renderReady: report.ready && gateMode(env) !== 'closed'});
+     }
+     if (path === '/api/nodes') return json({ok: true, ...registry()});
+     if (path === '/api/projects' && method === 'GET') return listProjects(env);
+diff --git a/cloud/src/retention.mjs b/cloud/src/retention.mjs
+index ab413b5..bd82431 100644
+--- a/cloud/src/retention.mjs
++++ b/cloud/src/retention.mjs
+@@ -2,6 +2,8 @@
+ // Runs that are still active are never touched, whatever their age.
+ import {ACTIVE_STATUSES} from './limits.mjs';
+ 
++export const SNAPSHOT_GRACE_MS = 60 * 60 * 1000;
++
+ const placeholders = ACTIVE_STATUSES.map(() => '?').join(',');
+ 
+ // Asset ids any saved project still points at. Read in JS because the timeline
+@@ -33,10 +35,21 @@ export async function cleanup(env, {days = 30, now = new Date()} = {}) {
+     await env.DB.prepare('DELETE FROM runs WHERE id = ?').bind(row.id).run();
+     deleted += 1;
+   }
+-  const orphan = await env.DB.prepare('SELECT id, r2_key FROM snapshots WHERE id NOT IN (SELECT snapshot_id FROM runs) LIMIT 200').all();
++  // A snapshot is written before its run row, so a snapshot with no run can be a render that is
++  // being created right now. Only snapshots older than the grace period count as orphans, and
++  // the delete re-checks, in one statement, that no run has picked the snapshot up since.
++  const graceCutoff = new Date(now.getTime() - SNAPSHOT_GRACE_MS).toISOString();
++  const orphan = await env.DB.prepare(
++    'SELECT id, r2_key FROM snapshots s WHERE s.created_at < ? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.snapshot_id = s.id) LIMIT 200',
++  ).bind(graceCutoff).all();
++  let snapshotsDeleted = 0;
+   for (const row of orphan.results || []) {
++    const gone = await env.DB.prepare(
++      'DELETE FROM snapshots WHERE id = ? AND created_at < ? AND NOT EXISTS (SELECT 1 FROM runs WHERE snapshot_id = ?)',
++    ).bind(row.id, graceCutoff, row.id).run();
++    if (!Number(gone?.meta?.changes ?? gone?.changes ?? 0)) continue; // a run claimed it: keep the object
+     if (env.BUCKET?.delete) { await env.BUCKET.delete(row.r2_key); objects += 1; }
+-    await env.DB.prepare('DELETE FROM snapshots WHERE id = ?').bind(row.id).run();
++    snapshotsDeleted += 1;
+   }
+ 
+   // assets: keep anything a project still points at, drop the rest once it is old
+@@ -53,7 +66,7 @@ export async function cleanup(env, {days = 30, now = new Date()} = {}) {
+ 
+   return {
+     ok: true, cutoff, runsDeleted: deleted, objectsDeleted: objects,
+-    snapshotsDeleted: (orphan.results || []).length, assetsDeleted, bytesFreed,
++    snapshotsDeleted, assetsDeleted, bytesFreed,
+   };
+ }
+ 
+diff --git a/cloud/src/session.mjs b/cloud/src/session.mjs
+new file mode 100644
+index 0000000..1218bdc
+--- /dev/null
++++ b/cloud/src/session.mjs
+@@ -0,0 +1,55 @@
++// Browser sessions for the Worker, same design as the local server: a signed cookie that
++// JavaScript cannot read (HttpOnly), sent only over HTTPS (Secure) and only on requests the
++// site itself makes (SameSite=Strict). The cookie holds an issue time and a signature, so
++// there is nothing to look up and nothing stored. The key comes from the deployment's own
++// secrets, so changing APP_PASSWORD signs everyone out.
++import {sign} from './hmac.mjs';
++
++export const COOKIE = 'mj_session';
++export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
++
++const key = (env) => `session-v1:${env.SESSION_SECRET || ''}:${env.APP_PASSWORD || ''}:${env.CALLBACK_SECRET || ''}`;
++
++export async function issueSession(env, now = Date.now()) {
++  const t = now.toString(36);
++  return `${t}.${await sign(key(env), `session:${t}`)}`;
++}
++
++export async function validSession(env, value, now = Date.now()) {
++  if (!value || !env.APP_PASSWORD) return false;
++  const [t, sig] = String(value).split('.');
++  if (!t || !sig) return false;
++  const want = await sign(key(env), `session:${t}`);
++  if (sig.length !== want.length) return false;
++  let diff = 0;
++  for (let i = 0; i < want.length; i++) diff |= sig.charCodeAt(i) ^ want.charCodeAt(i);
++  if (diff !== 0) return false;
++  const issued = parseInt(t, 36);
++  if (!Number.isFinite(issued)) return false;
++  const age = now - issued;
++  return age >= 0 && age <= SESSION_TTL_MS;
++}
++
++export function readCookie(request, name = COOKIE) {
++  for (const part of (request.headers.get('cookie') || '').split(';')) {
++    const i = part.indexOf('=');
++    if (i > 0 && part.slice(0, i).trim() === name) {
++      try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return ''; }
++    }
++  }
++  return '';
++}
++
++export const sessionCookie = (value, maxAgeSec) =>
++  `${COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}`;
++
++const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);
++
++// A cookie rides along on anything the browser sends, so a write that arrives on a cookie must
++// say it came from this site. A request that carries the password header itself (CLI, runner)
++// is not ambient and needs no Origin.
++export function originOk(request, url) {
++  if (SAFE.has(request.method)) return true;
++  const origin = request.headers.get('origin');
++  return Boolean(origin) && origin === url.origin;
++}
+diff --git a/cloud/src/setup.mjs b/cloud/src/setup.mjs
+index 9b00b5a..50615d2 100644
+--- a/cloud/src/setup.mjs
++++ b/cloud/src/setup.mjs
+@@ -16,10 +16,10 @@ export function setupReport(env, {mode = 'actions'} = {}) {
+       unlocks: 'rendering videos through GitHub Actions', how: 'fine-grained token with Actions write on your render repo; set RENDER_REPO and RENDER_WORKFLOW in wrangler.toml'},
+     {id: 'render-gate', label: 'APP_PASSWORD (or ALLOW_OPEN=true)', required: true,
+       set: has(env.APP_PASSWORD) || String(env.ALLOW_OPEN || '').toLowerCase() === 'true',
+-      unlocks: 'rendering at all: an open deployment is a stranger\'s render minutes, so renders are refused until one of these is set',
++      unlocks: 'the whole API: with neither set, every call except the health check and the signed runner routes is refused (503 GATE_REQUIRED), so a deployment nobody secured answers nobody',
+       how: 'wrangler secret put APP_PASSWORD (recommended), or set ALLOW_OPEN=true in wrangler.toml if you really want it open'},
+     {id: 'password', label: 'APP_PASSWORD', required: false, set: has(env.APP_PASSWORD),
+-      unlocks: 'protects your URL so strangers cannot use your render minutes (open if unset)', how: 'wrangler secret put APP_PASSWORD'},
++      unlocks: 'protects your URL so strangers cannot read your projects or use your render minutes', how: 'wrangler secret put APP_PASSWORD'},
+     {id: 'ai', label: 'AI API keys', required: false, set: has(env.AI_API_KEY),
+       unlocks: 'future AI features only, not needed for V1', how: 'not used yet'},
+   ];
+diff --git a/cloud/test/cloud.test.mjs b/cloud/test/cloud.test.mjs
+index 347cc09..505ef92 100644
+--- a/cloud/test/cloud.test.mjs
++++ b/cloud/test/cloud.test.mjs
+@@ -5,6 +5,8 @@ import worker from '../src/index.mjs';
+ import {sign} from '../src/hmac.mjs';
+ import {cleanup} from '../src/retention.mjs';
+ import {reapStale} from '../src/reaper.mjs';
++import {setupReport} from '../src/setup.mjs';
++import {issueSession, validSession, SESSION_TTL_MS} from '../src/session.mjs';
+ import {mkEnv, makeDB, makeBucket} from './helpers.mjs';
+ 
+ const BASE = 'https://api.test';
+@@ -58,14 +60,46 @@ test('gated deployment still accepts the HMAC-signed runner callback without the
+   assert.equal(r.status, 404); // passed signature + gate, run simply does not exist
+ });
+ 
+-test('rendering needs the password gate, or an explicit ALLOW_OPEN=true', async () => {
++test('the gate fails closed: no password and no ALLOW_OPEN means every /api route refuses, except health and the signed runner routes', async () => {
+   const bare = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret'};
+-  const {project} = await (await call(bare, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
+-  const r = await call(bare, `/api/projects/${project.id}/render`, {method: 'POST', body: {}});
+-  assert.equal(r.status, 403);
+-  assert.equal((await r.json()).code, 'GATE_REQUIRED');
+-  const allowed = {...bare, ALLOW_OPEN: 'true'};
+-  assert.equal((await call(allowed, `/api/projects/${project.id}/render`, {method: 'POST', body: {}})).status, 202);
++  for (const [method, path] of [['GET', '/api/projects'], ['POST', '/api/projects'], ['GET', '/api/runs'], ['GET', '/api/setup'], ['GET', '/api/nodes'], ['POST', '/api/maintenance/cleanup'], ['GET', '/api/assets/x'], ['GET', '/api/projects/abc'], ['POST', '/api/projects/abc/render'], ['GET', '/api/runs/abc/video']]) {
++    const r = await call(bare, path, {method, body: method === 'POST' ? {timeline: TL} : undefined});
++    assert.equal(r.status, 503, `${method} ${path} must be refused`);
++    assert.equal((await r.json()).code, 'GATE_REQUIRED', `${method} ${path} names the reason`);
++  }
++  // a wrong or missing password header does not open a closed gate either
++  assert.equal((await call(bare, '/api/projects', {headers: {'x-app-password': ''}})).status, 503);
++  assert.equal((await call(bare, '/api/projects', {headers: {'x-app-password': 'anything'}})).status, 503);
++  // health stays reachable and says why the API is closed
++  const h = await call(bare, '/api/health');
++  assert.equal(h.status, 200);
++  const hb = await h.json();
++  assert.equal(hb.gate, false);
++  assert.equal(hb.gateMode, 'closed');
++  // the signed runner callback keeps its own HMAC check (not the gate)
++  const raw = JSON.stringify({runId: 'run-does-not-exist-1', ts: Date.now(), status: 'running'});
++  const cb = await call(bare, '/api/render-callback', {method: 'POST', raw, headers: {'x-signature': await sign('cb-secret', raw)}});
++  assert.equal(cb.status, 404);
++  // runner routes without a signature are refused by their own check, not served
++  assert.notEqual((await call(bare, '/api/runner/claim', {method: 'POST', body: {}})).status, 200);
++});
++
++test('ALLOW_OPEN=true opens it on purpose; a password turns the gate on; each state is reported by health', async () => {
++  const open = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', ALLOW_OPEN: 'true'};
++  assert.equal((await call(open, '/api/projects')).status, 200);
++  assert.equal((await (await call(open, '/api/health')).json()).gateMode, 'open');
++  const {project} = await (await call(open, '/api/projects', {method: 'POST', body: {timeline: TL}})).json();
++  assert.equal((await call(open, `/api/projects/${project.id}/render`, {method: 'POST', body: {}})).status, 202);
++  const pw = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', APP_PASSWORD: 'shared-pw'};
++  assert.equal((await (await call(pw, '/api/health')).json()).gateMode, 'password');
++  assert.equal((await call(pw, '/api/projects')).status, 401);
++  assert.equal((await call(pw, '/api/projects', {headers: {'x-app-password': 'shared-pw'}})).status, 200);
++  // a password wins over ALLOW_OPEN: still gated
++  const both = {...pw, ALLOW_OPEN: 'true'};
++  assert.equal((await call(both, '/api/projects')).status, 401);
++  // an empty-string password is not a password
++  const empty = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', APP_PASSWORD: ''};
++  assert.equal((await call(empty, '/api/projects')).status, 503);
+ });
+ 
+ test('create project, render, reload: project and run history survive, and an undispatched run is failed, not queued forever', async () => {
+@@ -250,7 +284,9 @@ test('runner flow: signed snapshot fetch with its hash, signed upload through th
+ 
+ test('setup report reads real presence and never leaks values', async () => {
+   const bare = {DB: {}, BUCKET: {}};
+-  const r1 = await (await call(bare, '/api/setup')).json();
++  // a closed gate refuses /api/setup itself, so the empty case reads the report directly
++  assert.equal((await call(bare, '/api/setup')).status, 503);
++  const r1 = setupReport(bare);
+   assert.equal(r1.ready, false);
+   assert.equal(r1.items.find((i) => i.id === 'github').status, 'missing');
+   assert.equal(r1.items.find((i) => i.id === 'render-gate').status, 'missing');
+@@ -433,3 +469,117 @@ test('node registry lists the 15 flat pipeline ids and counts only tested nodes
+   assert.equal(n.tested, 0);
+   assert.ok(n.nodes.every((x) => x.tested === false));
+ });
++
++// ---- browser sessions: signed cookie, Origin check on writes
++const pwEnv = () => ({DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', APP_PASSWORD: 'shared-pw'});
++const cookieOf = (res) => (res.headers.get('set-cookie') || '').split(';')[0];
++
++test('login sets a signed HttpOnly Secure SameSite=Strict cookie and never puts it in the body', async () => {
++  const env = pwEnv();
++  const r = await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}});
++  assert.equal(r.status, 200);
++  const sc = r.headers.get('set-cookie');
++  assert.match(sc, /^mj_session=/);
++  for (const flag of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', 'Max-Age=604800']) assert.ok(sc.includes(flag), `cookie has ${flag}`);
++  const raw = await r.text();
++  assert.ok(!raw.includes(cookieOf(r).split('=')[1]), 'the body does not carry the session');
++  assert.ok(!raw.includes('shared-pw'));
++  // a wrong or empty password gets no cookie
++  for (const body of [{password: 'nope'}, {password: ''}, {}, {password: 5}]) {
++    const bad = await call(env, '/api/login', {method: 'POST', body});
++    assert.equal(bad.status, 401);
++    assert.equal(bad.headers.get('set-cookie'), null);
++  }
++});
++
++test('the cookie authenticates reads; writes on a cookie need this site as Origin; the password header needs no Origin', async () => {
++  const env = pwEnv();
++  const cookie = cookieOf(await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}}));
++  assert.equal((await call(env, '/api/projects', {cookie})).status, 200);
++  assert.equal((await call(env, '/api/session', {cookie})).status, 200);
++  assert.equal((await (await call(env, '/api/session', {cookie})).json()).signedIn, true);
++  assert.equal((await (await call(env, '/api/session')).json()).signedIn, false);
++  const write = (headers) => call(env, '/api/projects', {method: 'POST', cookie, body: {timeline: TL}, headers});
++  const none = await write({});
++  assert.equal(none.status, 403);
++  assert.equal((await none.json()).code, 'ORIGIN_MISMATCH');
++  assert.equal((await write({origin: 'https://evil.example'})).status, 403, 'a foreign Origin is refused');
++  assert.equal((await write({origin: BASE})).status, 201, 'this site as Origin is accepted');
++  // CLI / runner style: header password, no cookie, no Origin
++  const cli = await call(env, '/api/projects', {method: 'POST', body: {timeline: TL}, headers: {'x-app-password': 'shared-pw'}});
++  assert.equal(cli.status, 201);
++  // no cookie and no header
++  assert.equal((await call(env, '/api/projects')).status, 401);
++});
++
++test('a tampered, expired or re-keyed cookie is not a session; logout clears it', async () => {
++  const env = pwEnv();
++  const good = await issueSession(env);
++  assert.equal(await validSession(env, good), true);
++  assert.equal(await validSession(env, good.slice(0, -2) + 'ff'), false, 'a changed signature fails');
++  const [t, sig] = good.split('.');
++  assert.equal(await validSession(env, `${(parseInt(t, 36) + 1).toString(36)}.${sig}`), false, 'a changed time fails');
++  const old = await issueSession(env, Date.now() - SESSION_TTL_MS - 1000);
++  assert.equal(await validSession(env, old), false, 'older than seven days is not a session');
++  assert.equal(await validSession({...env, APP_PASSWORD: 'other-pw'}, good), false, 'changing the password signs everyone out');
++  assert.equal(await validSession({...env, APP_PASSWORD: ''}, good), false);
++  assert.equal((await call(env, '/api/projects', {cookie: `mj_session=${old}`})).status, 401);
++  const out = await call(env, '/api/logout', {method: 'POST', cookie: `mj_session=${good}`});
++  assert.equal(out.status, 200);
++  assert.match(out.headers.get('set-cookie'), /Max-Age=0/);
++});
++
++test('login from a foreign Origin is refused, and a closed gate refuses login too', async () => {
++  const env = pwEnv();
++  const r = await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}, headers: {origin: 'https://evil.example'}});
++  assert.equal(r.status, 403);
++  assert.equal(r.headers.get('set-cookie'), null);
++  const closed = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret'};
++  assert.equal((await call(closed, '/api/login', {method: 'POST', body: {password: 'x'}})).status, 503);
++});
++
++// ---- retention: an orphan snapshot may be a render being created right now
++async function seedSnapshot(env, ageMs) {
++  const prj = `prj-${crypto.randomUUID()}`;
++  const snp = `snp-${crypto.randomUUID()}`;
++  const key = `snapshots/${snp}.json`;
++  const ts = new Date(Date.now() - ageMs).toISOString();
++  await env.DB.prepare('INSERT INTO projects (id, name, timeline, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').bind(prj, 'p', JSON.stringify(TL), ts, ts).run();
++  await env.BUCKET.put(key, new Uint8Array([1, 2, 3]), {});
++  await env.DB.prepare('INSERT INTO snapshots (id, project_id, r2_key, sha256, created_at) VALUES (?, ?, ?, ?, ?)').bind(snp, prj, key, 'x', ts).run();
++  return {prj, snp, key};
++}
++
++test('retention keeps a fresh orphan snapshot (a render being created) and removes an old one', async () => {
++  const env = mkEnv();
++  const fresh = await seedSnapshot(env, 60 * 1000);
++  const stale = await seedSnapshot(env, 2 * 3600 * 1000);
++  const out = await cleanup(env, {days: 30});
++  assert.equal(out.snapshotsDeleted, 1);
++  assert.ok(env.BUCKET._m.has(fresh.key), 'a one-minute-old snapshot is not an orphan yet');
++  assert.ok(!env.BUCKET._m.has(stale.key), 'a two-hour-old orphan is deleted');
++  assert.ok(await env.DB.prepare('SELECT id FROM snapshots WHERE id = ?').bind(fresh.snp).first());
++  assert.equal(await env.DB.prepare('SELECT id FROM snapshots WHERE id = ?').bind(stale.snp).first(), null);
++});
++
++test('retention re-checks before deleting: a run that claims the snapshot after the scan keeps it', async () => {
++  const env = mkEnv();
++  const s = await seedSnapshot(env, 2 * 3600 * 1000);
++  const real = env.DB;
++  // after the orphan scan returns, a run is created on that snapshot (the race)
++  env.DB = {prepare: (sql) => {
++    const st = real.prepare(sql);
++    if (!/FROM snapshots s WHERE/.test(sql)) return st;
++    return {bind: (...a) => { const b = st.bind(...a); return {all: async () => {
++      const r = await b.all();
++      const ts = new Date().toISOString();
++      await real.prepare('INSERT INTO runs (id, project_id, snapshot_id, status, ratio, progress, dispatch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)')
++        .bind(`run-${crypto.randomUUID()}`, s.prj, s.snp, 'queued', '9x16', 'pending', ts, ts).run();
++      return r;
++    }}; }};
++  }};
++  const out = await cleanup(env, {days: 30});
++  assert.equal(out.snapshotsDeleted, 0, 'nothing deleted');
++  assert.ok(env.BUCKET._m.has(s.key), 'the object is still there');
++  assert.ok(await real.prepare('SELECT id FROM snapshots WHERE id = ?').bind(s.snp).first(), 'and so is the row');
++});
+diff --git a/cloud/wrangler.toml b/cloud/wrangler.toml
+index a12f450..da04942 100644
+--- a/cloud/wrangler.toml
++++ b/cloud/wrangler.toml
+@@ -24,13 +24,14 @@ RENDER_REF = "main"
+ # Optional caps (defaults shown): MAX_DURATION_SEC 180, MAX_SCENES 40,
+ # MAX_OUTPUT_BYTES 50 MB, MAX_ASSET_BYTES 25 MB, MAX_STORAGE_BYTES 2 GB,
+ # MAX_DAILY_RENDERS 20, RETENTION_DAYS 30, STALE_RUN_MINUTES 45.
+-# ALLOW_OPEN=true lets an open deployment render; RENDER_KILL_SWITCH=true stops renders.
++# With neither APP_PASSWORD nor ALLOW_OPEN=true the API refuses every call (503 GATE_REQUIRED).
++# ALLOW_OPEN=true runs an open deployment on purpose; RENDER_KILL_SWITCH=true stops renders.
+ 
+ [triggers]
+ # Retention + stale-run reaping once a day. `wrangler deploy` picks this up.
+ crons = ["17 3 * * *"]
+ 
+ # Secrets (never commit): set with `npx wrangler secret put NAME`
+-#   APP_PASSWORD              optional shared password; leave unset to keep the app open
++#   APP_PASSWORD              shared password (recommended); without it the API stays closed unless ALLOW_OPEN=true
+ #   CALLBACK_SECRET           shared HMAC secret with the render workflow
+ #   GITHUB_TOKEN              fine-grained token, Actions:write on the render repo only
+diff --git a/editor/public/app.js b/editor/public/app.js
+index db4bd64..17d4331 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -12,16 +12,20 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<'
+ // local server on this machine. With one, the same calls go to the deployed
+ // Cloudflare Worker and carry the shared password when the deployment has one.
+ const CLOUD_STORE = 'montaj.cloud.v1';
++// The deployment password is never written to disk: localStorage keeps the URL only, and the
++// password lives in this tab's memory until it closes. A password left behind by an older
++// version is removed the first time this runs.
+ function loadCloud() {
+   try {
+     const raw = localStorage.getItem(CLOUD_STORE);
+     if (!raw) return {url: '', password: ''};
+     const p = JSON.parse(raw);
+-    return {url: String(p.url || '').trim().replace(/\/+$/, ''), password: String(p.password || '')};
++    if ('password' in p) localStorage.setItem(CLOUD_STORE, JSON.stringify({url: String(p.url || '')}));
++    return {url: String(p.url || '').trim().replace(/\/+$/, ''), password: ''};
+   } catch { return {url: '', password: ''}; }
+ }
+ function saveCloud(cfg) {
+-  try { localStorage.setItem(CLOUD_STORE, JSON.stringify(cfg)); } catch { /* private mode: stays for this tab only */ }
++  try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
+ }
+ const cloudOn = () => Boolean(S.cloud.url);
+ const fmtClock = (iso) => {
+diff --git a/editor/public/canvas/canvas.css b/editor/public/canvas/canvas.css
+index 579ab5f..278cccb 100644
+--- a/editor/public/canvas/canvas.css
++++ b/editor/public/canvas/canvas.css
+@@ -205,13 +205,15 @@ html[dir="rtl"] .node>*{direction:rtl}
+ 
+ /* ---------- mobile ---------- */
+ body.mob #top{gap:4px;padding:0 6px}
+-body.mob .brand small,body.mob #laneseg,body.mob #mseg,body.mob .proj{display:none}
++body.mob .brand,body.mob #laneseg,body.mob #mseg,body.mob .proj,body.mob #mcplamp,body.mob #savebtn{display:none}
+ body.mob #phone{display:none}
+ body.mob .seg button{padding:0 4px;font-size:12px;block-size:var(--tap);min-inline-size:0}
+ body.mob .seg{padding:0;gap:0;border-radius:var(--r-pill)}
+ body.mob #mcplamp{padding:0;inline-size:var(--tap);block-size:var(--tap);justify-content:center}
+ body.mob .brand{font-size:0;gap:0}
+-body.mob #savebtn,body.mob #go{padding:0 8px;min-inline-size:0;font-size:13px;block-size:var(--tap)}
++body.mob #go{padding:0 6px;min-inline-size:var(--tap);font-size:13px;block-size:var(--tap);flex:none}
++body.mob #morebtn,body.mob #backbtn{flex:none;min-inline-size:var(--tap)}
++body.mob .seg button{min-inline-size:var(--tap)}
+ body.mob .proj{font-size:12px}
+ body.mob #mon{inline-size:170px}
+ body.mob #insp{inset-inline:0;inset-block-end:0;inset-block-start:auto;inline-size:auto;max-block-size:88vh;border-start-start-radius:20px;border-start-end-radius:20px;border-end-start-radius:0;border-end-end-radius:0;transform:translate3d(0,100%,0);z-index:10}
+@@ -233,3 +235,11 @@ body.mob #backbtn{inline-size:var(--tap)}
+ #cmenu .mi{min-block-size:var(--tap);display:flex;align-items:center;gap:8px;padding:0 12px;border:0;border-radius:10px;background:transparent;color:var(--bone);font-size:14px;text-align:start;cursor:pointer}
+ #cmenu .mi:hover{background:var(--panel-2)}
+ #cmenu .mi[hidden]{display:none}
++
++#savemenu{display:none}
++body.mob #savemenu{display:flex}
++/* the connection lamp is not in the phone bar: its state shows as a dot on the "..." button */
++#morebtn{position:relative}
++body.mob #morebtn::after{content:"";position:absolute;inset-block-start:6px;inset-inline-end:6px;inline-size:8px;block-size:8px;border-radius:50%;background:var(--steel)}
++body.mob #top:has(#mcplamp.on) #morebtn::after{background:var(--ok)}
++body.mob #top:has(#mcplamp.err) #morebtn::after{background:var(--bad)}
+diff --git a/editor/public/canvas/index.html b/editor/public/canvas/index.html
+index 05bdd46..61d7d1e 100644
+--- a/editor/public/canvas/index.html
++++ b/editor/public/canvas/index.html
+@@ -22,6 +22,7 @@
+ <div id="cmenu" class="ui" role="menu" hidden>
+ <button id="mcpbtn" class="mi" role="menuitem" title="نسخ إعداد MCP"><b>MCP</b><span>نسخ</span></button>
+ <button id="phone" class="mi" role="menuitem" title="معاينة الهاتف">هاتف</button>
++<button id="savemenu" class="mi" role="menuitem">حفظ</button>
+ <button id="langbtn" class="mi" role="menuitem">English</button>
+ <button id="outbtn" class="mi" role="menuitem" hidden>تسجيل الخروج</button>
+ </div>
+@@ -88,7 +89,7 @@ document.documentElement.lang=LANG;document.documentElement.dir=LANG==='en'?'ltr
+ // every chrome string comes from i18n.js; no hardcoded Arabic in the shell
+ function applyI18n(){
+   const set=(sel,key)=>{const e=document.querySelector(sel);if(e)e.textContent=T(key,e.textContent)};
+-  set('#savebtn','canvas.save');set('#outbtn','menu.logout');set('#langbtn','canvas.langTo');document.querySelector('#backbtn').setAttribute('aria-label',T('canvas.back'));document.querySelector('#morebtn').setAttribute('aria-label',T('menu.more'));set('#go','canvas.generate');set('#phone','canvas.phone');
++  set('#savebtn','canvas.save');set('#outbtn','menu.logout');set('#savemenu','canvas.save');set('#langbtn','canvas.langTo');document.querySelector('#backbtn').setAttribute('aria-label',T('canvas.back'));document.querySelector('#morebtn').setAttribute('aria-label',T('menu.more'));set('#go','canvas.generate');set('#phone','canvas.phone');
+   set('#mcpbtn span','canvas.copy');set('#livechip','canvas.live');
+   [['fit','fit'],['edit','edit'],['render','render'],['agent','agent']].forEach(([v,k])=>set('#stseg button[data-s="'+v+'"]','canvas.state.'+k));
+   [['h','h'],['v','v']].forEach(([v,k])=>set('#laneseg button[data-l="'+v+'"]','canvas.lane.'+k));
+@@ -431,6 +432,7 @@ b.onclick=e=>{e.stopPropagation();const o=m.hidden;m.hidden=!o;b.setAttribute('a
+ document.addEventListener('click',e=>{if(!m.hidden&&!e.target.closest('#cmenu'))shut()});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!m.hidden){shut();b.focus()}});
+ m.addEventListener('click',shut);
++$('#savemenu').onclick=()=>$('#savebtn').click();
+ $('#langbtn').onclick=()=>{try{localStorage.setItem('montaj.lang',LANG==='en'?'ar':'en')}catch(_){}location.reload()};
+ $('#outbtn').onclick=async()=>{try{await fetch('/api/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})}catch(_){}location.href='/login.html'};
+ fetch('/api/session').then(r=>r.json()).then(j=>{if(j&&j.ok&&j.auth!=='open')$('#outbtn').hidden=false}).catch(()=>{});
+diff --git a/tests/canvas-menu.test.mjs b/tests/canvas-menu.test.mjs
+index 5cf0ac2..4b23e1b 100644
+--- a/tests/canvas-menu.test.mjs
++++ b/tests/canvas-menu.test.mjs
+@@ -59,7 +59,7 @@ test('canvas: back arrow, "..." menu and sheet close buttons', {timeout: 180000}
+       assert.ok(r.menuHiddenAtStart, `${w}: the menu starts closed`);
+       assert.ok(r.open && r.expanded === 'true', `${w}: "..." opens the menu`);
+       const ids = r.items.map((i) => i.id);
+-      assert.ok(ids.includes('mcpbtn') && ids.includes('langbtn'), `${w}: menu has MCP copy and language (${ids})`);
++      assert.ok(ids.includes('mcpbtn') && ids.includes('langbtn') && ids.includes('savemenu'), `${w}: menu has MCP copy and language (${ids})`);
+       assert.ok(r.hiddenIds.includes('phone'), `${w}: phone preview is not offered on a phone`);
+       for (const i of r.items) {
+         assert.ok(i.h >= 44, `${w}: ${i.id} is ${i.h}px high`);
+diff --git a/tests/cloud-password-storage.test.mjs b/tests/cloud-password-storage.test.mjs
+new file mode 100644
+index 0000000..d275f06
+--- /dev/null
++++ b/tests/cloud-password-storage.test.mjs
+@@ -0,0 +1,46 @@
++// The cloud password must never reach localStorage: the URL is saved, the password stays in memory,
++// and one left by an older version is scrubbed on load.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {spawn} from 'node:child_process';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++const PORT = 4393;
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++test('cloud password is not stored in localStorage', {timeout: 120000}, async () => {
++  const dir = mkdtempSync(join(tmpdir(), 'rmcp-pw-'));
++  const srv = spawn(process.execPath, ['editor/server.mjs'], {env: {...process.env, PORT: String(PORT), AUTH_MODE: 'open', RMCP_DATA_DIR: dir}, stdio: 'ignore'});
++  let browser;
++  try {
++    for (let i = 0; i < 40; i++) { try { await fetch(`http://127.0.0.1:${PORT}/api/state`); break; } catch { await sleep(250); } }
++    const {ensureBrowser, openBrowser} = await import('@remotion/renderer');
++    await ensureBrowser();
++    browser = await openBrowser('chrome', {chromiumOptions: {}});
++    const page = await browser.newPage({context: () => null, logLevel: 'error', indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => {}});
++    await page.setViewport({width: 390, height: 820, deviceScaleFactor: 1});
++    await page.goto({url: `http://127.0.0.1:${PORT}/login.html`, timeout: 30000});
++    await page.evaluate(() => localStorage.setItem('montaj.cloud.v1', JSON.stringify({url: 'http://127.0.0.1:1', password: 'SECRET-LEFTOVER'})));
++    await page.goto({url: `http://127.0.0.1:${PORT}/#/settings`, timeout: 30000});
++    await sleep(1500);
++    const afterLoad = await page.evaluate(() => localStorage.getItem('montaj.cloud.v1'));
++    assert.ok(!afterLoad.includes('SECRET-LEFTOVER'), 'an old stored password is scrubbed on load');
++    assert.ok(afterLoad.includes('127.0.0.1:1'), 'the URL is kept');
++    // saving a connection from the settings form stores the URL only
++    await page.evaluate(async () => {
++      document.querySelector('[data-cloud="url"]').value = 'http://127.0.0.1:1';
++      document.querySelector('[data-cloud="url"]').dispatchEvent(new Event('input', {bubbles: true}));
++      document.querySelector('[data-cloud="password"]').value = 'TYPED-SECRET';
++      document.querySelector('[data-cloud="password"]').dispatchEvent(new Event('input', {bubbles: true}));
++      document.querySelector('[data-act="cloud-save"]').click();
++      await new Promise((r) => setTimeout(r, 1500));
++    });
++    const stored = await page.evaluate(() => JSON.stringify({ls: {...localStorage}, ss: {...sessionStorage}, cookie: document.cookie}));
++    assert.ok(!stored.includes('TYPED-SECRET'), 'the typed password is in no browser storage');
++    assert.ok(stored.includes('127.0.0.1:1'), 'the URL was saved');
++  } finally {
++    try { await browser?.close({silent: true}); } catch {}
++    srv.kill();
++  }
++});
+diff --git a/tests/topbar.test.mjs b/tests/topbar.test.mjs
+index a25d0db..fb8469e 100644
+--- a/tests/topbar.test.mjs
++++ b/tests/topbar.test.mjs
+@@ -27,12 +27,16 @@ test('canvas top bar: every visible button is inside the viewport at 390 and 360
+         for (const b of document.querySelectorAll('#top button')) {
+           const q = b.getBoundingClientRect();
+           if (q.width === 0 || q.height === 0) continue;
+-          out.btns.push({id: b.id || b.textContent.trim().slice(0, 12), l: Math.round(q.left), r: Math.round(q.right), h: Math.round(q.height)});
++          out.btns.push({id: b.id || b.textContent.trim().slice(0, 12), l: Math.round(q.left), r: Math.round(q.right), h: Math.round(q.height), w: Math.round(q.width)});
+         }
++        const bq = document.querySelector('#backbtn').getBoundingClientRect();
++        out.back = {l: Math.round(bq.left), r: Math.round(bq.right), w: Math.round(bq.width), h: Math.round(bq.height)};
+         return out;
+       });
+       assert.ok(r.mob, `${w}: mobile layout active`);
+-      for (const id of ['savebtn', 'go']) assert.ok(r.btns.some((b) => b.id === id), `${w}: #${id} is visible`);
++      for (const id of ['go', 'morebtn']) assert.ok(r.btns.some((b) => b.id === id), `${w}: #${id} is visible`);
++      for (const b of r.btns) assert.ok(b.w >= 44, `${w}: ${b.id} is ${b.w}px wide, needs 44`);
++      assert.ok(r.back && r.back.w >= 44 && r.back.h >= 44 && r.back.l >= 0 && r.back.r <= r.inner, `${w}: the back arrow is 44x44 and inside`);
+       for (const b of r.btns) assert.ok(b.h >= 44, `${w}: ${b.id} is ${b.h}px high, needs 44`);
+       for (const b of r.btns) assert.ok(b.l >= 0 && b.r <= r.inner, `${w}: ${b.id} at ${b.l}..${b.r} is outside 0..${r.inner}`);
+     }
