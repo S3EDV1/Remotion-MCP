@@ -17,7 +17,18 @@ export function makeDB() {
 export function makeBucket() {
   const m = new Map();
   return {
-    put: async (k, v, o) => { m.set(k, {bytes: v instanceof ArrayBuffer ? new Uint8Array(v) : v, o}); },
+    put: async (k, v, o) => {
+      let bytes = v;
+      if (v instanceof ReadableStream) {
+        const chunks = [];
+        for await (const c of v) chunks.push(c);
+        const total = chunks.reduce((a, c) => a + c.byteLength, 0);
+        bytes = new Uint8Array(total);
+        let off = 0;
+        for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
+      } else if (v instanceof ArrayBuffer) bytes = new Uint8Array(v);
+      m.set(k, {bytes, o});
+    },
     get: async (k) => (m.has(k) ? {body: m.get(k).bytes} : null),
     head: async (k) => (m.has(k) ? {key: k, size: m.get(k).bytes.byteLength} : null),
     delete: async (k) => { m.delete(k); },

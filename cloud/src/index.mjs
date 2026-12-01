@@ -304,32 +304,16 @@ async function runnerUpload(request, env, url) {
   if (!RUN_ID.test(runId)) return bad('bad run id');
   const lim = limits(env);
 
+  // The bytes are never buffered and never re-hashed here: a 100 MB file held in
+  // memory would blow the Worker's 128 MB, and hashing it would blow the free
+  // plan's CPU budget. The runner signs the hash it computed, the cap is enforced
+  // while the stream passes through, and R2 stores the object.
   const declared = Number(request.headers.get('content-length') || 0);
-  if (declared && declared > lim.maxOutputBytes) return bad(`upload is larger than the ${lim.maxOutputBytes} byte cap`, 413, {code: 'TOO_BIG'});
-
-  // The cap is enforced while the bytes arrive, not after they are all in memory.
-  const reader = request.body?.getReader();
-  if (!reader) return bad('an upload body is required');
-  const chunks = [];
-  let total = 0;
-  for (;;) {
-    const {done, value} = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > lim.maxOutputBytes) {
-      try { await reader.cancel(); } catch { /* the stream is already gone */ }
-      return bad(`upload is larger than the ${lim.maxOutputBytes} byte cap`, 413, {code: 'TOO_BIG'});
-    }
-    chunks.push(value);
-  }
-  if (!total) return bad('empty upload');
-  const bytes = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
-
-  const hash = await sha256Hex(bytes.buffer);
-  if (hash !== (request.headers.get('x-sha256') || '')) return bad('sha256 does not match the uploaded bytes', 400);
-  if (!(await runnerAuth(request, env, `upload:${runId}:${hash}`))) return bad('bad signature', 401);
+  if (declared > lim.maxOutputBytes) return bad(`upload is larger than the ${lim.maxOutputBytes} byte cap`, 413, {code: 'TOO_BIG'});
+  const sha = (request.headers.get('x-sha256') || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha)) return bad('x-sha256 must be a hex sha256 of the uploaded bytes', 400);
+  if (!(await runnerAuth(request, env, `upload:${runId}:${sha}`))) return bad('bad signature', 401);
+  if (!request.body) return bad('an upload body is required');
 
   const run = await env.DB.prepare('SELECT id, status, video_key FROM runs WHERE id = ?').bind(runId).first();
   if (!run) return bad('run not found', 404);
@@ -340,10 +324,43 @@ async function runnerUpload(request, env, url) {
 
   const key = `videos/${runId}.mp4`;
   const claim = await env.DB.prepare(`UPDATE runs SET video_key=?, bytes=?, updated_at=? WHERE id=? AND status IN ('dispatched','running') AND video_key IS NULL`)
-    .bind(key, total, now(), runId).run();
+    .bind(key, declared || null, now(), runId).run();
   if (!changed(claim)) return bad('a video was already uploaded for this run', 409, {code: 'ALREADY_UPLOADED'});
-  await env.BUCKET.put(key, bytes.buffer, {httpMetadata: {contentType: 'video/mp4'}});
-  return json({ok: true, r2Key: key, bytes: total, sha256: hash});
+
+  const release = async () => {
+    await env.DB.prepare('UPDATE runs SET video_key=NULL, bytes=NULL, updated_at=? WHERE id=?').bind(now(), runId).run();
+  };
+
+  let seen = 0;
+  const limiter = new TransformStream({
+    transform(chunk, controller) {
+      seen += chunk.byteLength;
+      if (seen > lim.maxOutputBytes) { controller.error(new Error('TOO_BIG')); return; }
+      controller.enqueue(chunk);
+    },
+  });
+
+  try {
+    await env.BUCKET.put(key, request.body.pipeThrough(limiter), {httpMetadata: {contentType: 'video/mp4'}});
+  } catch (e) {
+    await release();
+    if (String(e?.message || e).includes('TOO_BIG')) return bad(`upload is larger than the ${lim.maxOutputBytes} byte cap`, 413, {code: 'TOO_BIG'});
+    return bad('the upload could not be stored', 502, {code: 'STORE_FAILED'});
+  }
+
+  if (declared && seen !== declared) {
+    if (env.BUCKET?.delete) await env.BUCKET.delete(key);
+    await release();
+    return bad('the bytes received do not match the declared content-length', 409, {code: 'SIZE_MISMATCH'});
+  }
+  await env.DB.prepare('UPDATE runs SET bytes=? WHERE id=?').bind(seen, runId).run();
+  const stored = await env.BUCKET.head(key);
+  if (!stored || Number(stored.size) !== seen) {
+    if (env.BUCKET?.delete) await env.BUCKET.delete(key);
+    await release();
+    return bad('the stored file does not match the declared size', 409, {code: 'SIZE_MISMATCH'});
+  }
+  return json({ok: true, r2Key: key, bytes: seen, sha256: sha});
 }
 
 // A runner that is not GitHub Actions (a VPS, a laptop, cron) asks for the next
