@@ -55,6 +55,10 @@ name, id and secret is yours. Free Cloudflare plan is enough to start.
 Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
 Tests (no Cloudflare account needed): `npm run test:cloud`.
 
+**Running the tests:** use `npm test`. Its `pretest` step downloads the headless browser once; several
+test files run in parallel and, on a cold machine, a file run on its own can race another for that
+download and fail on a half-written zip. That is a test-harness race, not a product failure.
+
 **The editor on the Worker.** `cloud/wrangler.toml` bundles `editor/public` as static assets and the
 Worker serves it, so the editor and the API share one origin: the session cookie is first-party
 (`SameSite=Strict`), no CORS, no CSRF token. Pages are gated; the login page and the static files
@@ -143,3 +147,26 @@ upload is rejected because the run is no longer in flight.
 ## Look and fonts
 
 All interface colours live in `editor/public/tokens.css`. `npm test` fails on any colour literal elsewhere in `editor/public`, on blur/filter/WebGL, and on a token pair below its contrast target (`node scripts/contrast.mjs` prints the ratios). Fonts are self-hosted from `editor/public/fonts/` (Cairo and IBM Plex Mono, SIL Open Font License, licence files included). There is no CDN at runtime.
+
+## Speech with Piper (`tts-piper`)
+
+`core/piper.mjs` turns a line of text into a WAV with Piper. Nothing large lives in this repo: the
+engine is a Python package installed at runtime and the voice is a model file downloaded at runtime.
+
+- Engine: `piper-tts` (GPL-3.0-or-later), version 1.5 or newer. `python3 -m venv ~/.venvs/piper && ~/.venvs/piper/bin/pip install piper-tts`.
+- Voice `ar_JO-clartts-medium` (**CC BY 4.0**, attribution required). Download
+  `ar_JO-clartts-medium.onnx` and `ar_JO-clartts-medium.onnx.json` from the piper-voices repo into
+  `~/.remotion-mcp/piper/`. The model must be **63221984** bytes with
+  sha256 `51b34b7b88800a6c76ec6e7ea9a6f968b7c8a76803ca7cf4410b0fc801bc8a09`; the code checks it before use
+  and refuses a file that does not match.
+- Point at a different install with `RMCP_PIPER_PYTHON` (a venv's python) or `RMCP_PIPER_BIN` (a
+  `piper` binary), and `RMCP_PIPER_MODEL_DIR` for the folder holding the model.
+- `npm run tts -- "أهلاً بكم" out.wav` writes the WAV and `out.wav.licence.json`, which records the voice,
+  its licence, the engine and its licence, and the hashes of the text and the audio.
+- The `ar_JO-kareem-*` voices are **not** offered: they carry no licence of their own.
+- Every refusal has its own code: `PIPER_ENGINE_MISSING`, `PIPER_MODEL_MISSING`,
+  `PIPER_MODEL_INCOMPLETE` (the `.json` beside the model is required), `PIPER_MODEL_BAD_SHA`,
+  `PIPER_TEXT_EMPTY`, `PIPER_TEXT_TOO_LONG`, `PIPER_FAILED`.
+
+The node is registered as `tts-piper` with status `implemented`: the audio it produces is real, but no
+render consumes it yet, so it is not `tested`.

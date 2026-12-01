@@ -10,7 +10,8 @@
     "test": "node --test tests/*.test.mjs",
     "editor": "node editor/server.mjs",
     "test:cloud": "node --test cloud/test/cloud.test.mjs",
-    "pretest": "node scripts/ensure-browser.mjs"
+    "pretest": "node scripts/ensure-browser.mjs",
+    "tts": "node scripts/tts.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

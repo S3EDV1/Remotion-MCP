@@ -35,7 +35,15 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LABEL = {title: 'عنوان', text: 'نص', bullets: 'نقاط', outro: 'خاتمة'};
 async function load() {
-  const r = await fetch('/api/viewer/state', {cache: 'no-store'});
+  let r;
+  try { r = await fetch('/api/viewer/state', {cache: 'no-store'}); } catch { r = null; }
+  if (!r || r.status === 404 || r.status === 503) {
+    // the cloud has no viewer in V1: say so plainly instead of looking broken
+    $('#title').textContent = 'روابط المشاهدة مش متاحة هنا';
+    $('#meta').textContent = 'دي نسخة ١٫١ ومكانها السيرفر المحلي. على السحابة بنشارك الفيديو نفسه، مش رابط مشاهدة.';
+    document.querySelector('#scenes').innerHTML = '';
+    return;
+  }
   if (!r.ok) { $('#meta').textContent = 'الرابط ده مش شغال أو انتهت صلاحيته.'; return; }
   const j = await r.json();
   const tl = j.project.timeline;

@@ -193,12 +193,13 @@ test('wires are refused with the reason instead of pretending to connect', async
 
 test('nodes_types reports what this build can execute, not what the plan wishes', async () => {
   const r = await call('nodes_types', {});
-  assert.equal(r.nodeTypes.length, 15);
+  assert.equal(r.nodeTypes.length, 16);
   const byId = Object.fromEntries(r.nodeTypes.map((n) => [n.id, n.status]));
   assert.equal(byId['text-on-scene'], 'tested');
   assert.equal(byId['render-video'], 'tested');
   assert.equal(byId['script-to-scenes'], 'planned');
-  assert.equal(r.summary.shipped, 15);
+  assert.equal(byId['tts-piper'], 'implemented', 'the Piper node is real code with tests, not a plan entry');
+  assert.equal(r.summary.shipped, 16);
   assert.match(r.summary.note, /registered/);
 });
 

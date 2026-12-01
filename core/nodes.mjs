@@ -1,4 +1,4 @@
-// The node registry: fifteen flat kebab-case ids, in plan order, with the params
+// The node registry: sixteen flat kebab-case ids, in plan order, with the params
 // each one takes and what the code can actually do today.
 //
 // Status is about the code, not the plan:
@@ -32,6 +32,9 @@ export const NODE_TYPES = [
    params: {fit: 'string', crop: 'string', focus: 'string'}},
   {id: 'arabic-typography-fixer', ar: 'مظبّط الخط العربي', input: 'scenes', output: 'scenes+report', status: 'registered',
    params: {font: 'string', maxLineChars: 'number'}},
+  {id: 'tts-piper', ar: 'توليد صوت · Piper', input: 'text', output: 'audio', status: 'implemented',
+   params: {voice: 'string', speed: 'number', text: 'string'},
+   note: 'core/piper.mjs: the engine (GPL-3.0-or-later) is installed at runtime and the voice model (CC BY 4.0) is downloaded at runtime and checksum-verified; attribution is recorded with the audio. Not yet consumed by the renderer, so not "tested"'},
   {id: 'audio-upload', ar: 'رفع تعليق صوتي', input: 'file', output: 'audio', status: 'registered',
    params: {trimStartSec: 'number', level: 'number'}},
   {id: 'captions-from-script', ar: 'ترجمة من السكريبت', input: 'script', output: 'captions', status: 'planned',
