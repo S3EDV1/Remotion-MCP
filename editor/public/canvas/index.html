@@ -63,7 +63,7 @@
 <div class="row"><button class="btn" id="irun">تشغيل العقدة</button><button class="btn g" id="ierr">محاكاة خطأ</button></div>
 </div>
 <div id="mon" class="ui"><button class="pin on" id="pin">●</button>
-<div class="mf"><div class="scan"></div><div class="mt" id="mtitle">معاينة المشروع</div><div class="num" id="mnum">FRAME 00</div><div class="tc">00:00:00</div></div></div>
+<div class="mf"><div class="scan"></div><div class="mt" id="mtitle">معاينة المشروع</div><div class="num" id="mnum">FRAME 00</div><div class="tc">00:00:00</div><div class="live" id="livechip">Live preview</div></div></div>
 <div id="hud" class="ui"><div class="zr"><button id="zo" title="تصغير">−</button><button id="zfit" title="ملاءمة">□</button><button id="zi" title="تكبير">+</button><span id="zoom">90%</span></div><canvas id="mini" width="120" height="80"></canvas></div>
 <div id="strip" class="ui"></div>
 </div>
@@ -78,7 +78,7 @@ document.documentElement.lang=LANG;document.documentElement.dir=LANG==='en'?'ltr
 function applyI18n(){
   const set=(sel,key)=>{const e=document.querySelector(sel);if(e)e.textContent=T(key,e.textContent)};
   set('#savebtn','canvas.save');set('#go','canvas.generate');set('#phone','canvas.phone');
-  set('#mcpbtn span','canvas.copy');
+  set('#mcpbtn span','canvas.copy');set('#livechip','canvas.live');
   [['fit','fit'],['edit','edit'],['render','render'],['agent','agent']].forEach(([v,k])=>set('#stseg button[data-s="'+v+'"]','canvas.state.'+k));
   [['h','h'],['v','v']].forEach(([v,k])=>set('#laneseg button[data-l="'+v+'"]','canvas.lane.'+k));
   [['full','full'],['light','light'],['off','off']].forEach(([v,k])=>set('#mseg button[data-m="'+v+'"]','canvas.motion.'+k));
@@ -133,31 +133,21 @@ if(t==='voice'||t==='music'){let h='';for(let i=0;i<16;i++){const v=18+Math.roun
 if(t==='export')return '<div class="frame16">'+esc(n.txt||'')+'</div>';
 return '<div class="txt">'+n.txt+'</div>'}
 function mkel(n){const d=document.createElement('div');d.className='node';d.dataset.id=n.id;d.dataset.type=n.type;
-d.innerHTML='<div class="nh"><span class="ic">'+TY[n.type].ic+'</span><span class="chip">'+n.chip+'</span><b>'+n.title+'</b>'+(n.sceneType?'<span class="tbadge">'+esc(T('stype.'+n.sceneType,n.sceneType))+'</span>':'')+'<i class="lamp"></i></div>'+
+d.innerHTML='<div class="nh"><span class="ic">'+TY[n.type].ic+'</span><b>'+n.title+'</b><span class="chip">'+n.chip+'</span><i class="lamp"></i><button class="nmore" aria-label="..." data-more="1">...</button></div>'+
 '<div class="nb">'+bodyHTML(n)+'</div>'+
-'<div class="nf"><span class="dur">'+(n.dur?n.dur+' ث':'—')+'</span><div class="pb"><i></i></div></div>'+
+'<div class="nf">'+(n.sceneType?'<span class="tbadge">'+esc(T('stype.'+n.sceneType,n.sceneType))+'</span>':'')+'<span class="dur">'+(n.dur?n.dur+' ث':'—')+'</span><div class="pb"><i></i></div></div>'+
 '<span class="port in"></span><span class="port out"></span>';
 return d}
 NODES.forEach(n=>{n.el=mkel(n);n.x=0;n.y=0;inner.appendChild(n.el)});
 const WM=[];
 function mkWires(){wires.innerHTML='';WM.length=0;EDGES.forEach(([a,b])=>{const c=document.createElementNS(NS,'path'),u=document.createElementNS(NS,'path'),w=document.createElementNS(NS,'path');c.setAttribute('class','c');u.setAttribute('class','u');w.setAttribute('class','w');wires.append(c,u,w);WM.push({a,b,c,u,w})})}
-function rpath(p,r){let d='M'+p[0][0]+','+p[0][1];for(let i=1;i<p.length-1;i++){const c=p[i],a=p[i-1],b=p[i+1];
-const ia=Math.sign(c[0]-a[0]),ib=Math.sign(c[1]-a[1]),oa=Math.sign(b[0]-c[0]),ob=Math.sign(b[1]-c[1]);
-d+='L'+(c[0]-ia*r)+','+(c[1]-ib*r)+'Q'+c[0]+','+c[1]+' '+(c[0]+oa*r)+','+(c[1]+ob*r)}
-return d+'L'+p[p.length-1][0]+','+p[p.length-1][1]}
-function elbowH(x1,y1,x2,y2){if(Math.abs(y2-y1)<1)return'M'+x1+','+y1+'H'+x2;
-const dx=Math.sign(x2-x1)||1,dy=Math.sign(y2-y1)||1,mx=(x1+x2)/2;
-const r=Math.min(12,Math.abs(x2-x1)/2-.5,Math.abs(y2-y1)/2);
-if(!(r>=1))return'M'+x1+','+y1+'H'+mx+'V'+y2+'H'+x2;
-return'M'+x1+','+y1+'H'+(mx-dx*r)+'Q'+mx+','+y1+' '+mx+','+(y1+dy*r)+'V'+(y2-dy*r)+'Q'+mx+','+y2+' '+(mx-dx*r)+','+y2+'H'+x2}
-function elbowV(x1,y1,x2,y2){if(Math.abs(x2-x1)<1)return'M'+x1+','+y1+'V'+y2;
-const dx=Math.sign(x2-x1)||1,dy=Math.sign(y2-y1)||1,my=(y1+y2)/2;
-const r=Math.min(12,Math.abs(y2-y1)/2-.5,Math.abs(x2-x1)/2);
-if(!(r>=1))return'M'+x1+','+y1+'V'+my+'H'+x2+'V'+y2;
-return'M'+x1+','+y1+'V'+(my-dy*r)+'Q'+x1+','+my+' '+(x1+dx*r)+','+my+'H'+(x2-dx*r)+'Q'+x2+','+my+' '+x2+','+(my+dy*r)+'V'+y2}
+// Smooth cubic bezier between two ports. Tangents follow the side each port sits on.
+function bez(x1,y1,x2,y2,vert){const k=Math.max(48,(vert?Math.abs(y2-y1):Math.abs(x2-x1))*.5);
+if(vert)return'M'+x1+','+y1+' C'+x1+','+(y1+k)+' '+x2+','+(y2-k)+' '+x2+','+y2;
+const so=LTR()?1:-1,si=-so;return'M'+x1+','+y1+' C'+(x1+so*k)+','+y1+' '+(x2+si*k)+','+y2+' '+x2+','+y2}
 function wd(a,b){const na=byId(a),nb=byId(b);if(!na||!nb)return'';
 const p=portPos(na,'out'),q=portPos(nb,'in');
-return lane==='h'?elbowH(p.x,p.y,q.x,q.y):elbowV(p.x,p.y,q.x,q.y)}
+return bez(p.x,p.y,q.x,q.y,lane!=='h'||Math.abs(q.y-p.y)>20)}
 function updateWires(skip){WM.forEach(e=>{const d=wd(e.a,e.b);e.w.setAttribute('d',d);e.c.setAttribute('d',d);e.u.setAttribute('d',d)});if(!skip)wireCheck()}
 function wireCheck(){const bad=[];WM.forEach(e=>{let L=0;try{L=e.w.getTotalLength()}catch(_){}
 if(!L)return;for(let i=0;i<=60;i++){const p=e.w.getPointAtLength(L*i/60);
@@ -169,11 +159,11 @@ function layout(){const H=lane==='h';NODES.forEach((n,i)=>{if(H){const r=i>>2,c=
 function bounds(){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;NODES.forEach(n=>{x0=Math.min(x0,n.x);y0=Math.min(y0,n.y);x1=Math.max(x1,n.x+220);y1=Math.max(y1,n.y+140)});return{x:x0,y:y0,x0,y0,x1,y1,w:x1-x0,h:y1-y0}}
 function content(){const m=mobile();
 if(m){const mini=$('#mon').classList.contains('mini'),top=mini?156:280;return{x:0,y:top,w:stage.clientWidth,h:Math.max(120,stage.clientHeight-top-64)}}
-return{x:LTR()?310:0,y:56,w:Math.max(200,stage.clientWidth-310-(inspOpen?336:0)),h:stage.clientHeight-56-72}}
+return{x:LTR()?0:310,y:56,w:Math.max(200,stage.clientWidth-310-(inspOpen?336:0)),h:stage.clientHeight-56-72}}
 function applyView(){layer.style.transform='translate3d('+panX+'px,'+panY+'px,0) scale('+zoom+')';layer.classList.toggle('compact',zoom<.5);$('#zoom').textContent=Math.round(zoom*100)+'%';drawMini()}
 function fit(pad){pad=pad===undefined?44:pad;const b=bounds(),c=content();
 let z=Math.min((c.w-pad*2)/b.w,(c.h-pad*2)/b.h);
-if(mobile()){zoom=.55;panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=c.y+8-b.y*zoom;applyView();return}
+if(mobile()){zoom=Math.min(1.5,Math.max(.55,(stage.clientWidth-24)/220));panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=c.y+8-b.y*zoom;applyView();return}
 zoom=Math.min(1.6,Math.max(.35,z));
 panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=c.y+(c.h-b.h*zoom)/2-b.y*zoom;applyView()}
 function toGraph(cx,cy){const r=stage.getBoundingClientRect();return{x:(cx-r.left-panX)/zoom,y:(cy-r.top-panY)/zoom}}
@@ -313,6 +303,7 @@ if(H){const inStart=!LTR();const x=side==='in'?(inStart?n.x+220:n.x):(inStart?n.
 return{x:n.x+110,y:n.y+(side==='in'?0:140)}}
 function startPort(e,n){const p=document.createElementNS(NS,'path');p.setAttribute('class','w on');wires.appendChild(p);
 drag={m:'port',from:n,path:p,x:e.clientX,y:e.clientY}}
+stage.addEventListener('click',e=>{const m=e.target.closest&&e.target.closest('[data-more]');if(!m)return;const nd=m.closest('.node');if(nd)select(Number(nd.dataset.id),true)});
 stage.addEventListener('pointerdown',e=>{
 if(e.target.closest('.ui'))return;
 if(e.button===1||spaceDown){drag={m:'pan',x:e.clientX,y:e.clientY,px:panX,py:panY};try{stage.setPointerCapture(e.pointerId)}catch(_){};return}
@@ -333,7 +324,7 @@ else if(drag.m==='marq'){const g=toGraph(e.clientX,e.clientY);
 const x=Math.min(g.x,drag.g.x),y=Math.min(g.y,drag.g.y),w=Math.abs(g.x-drag.g.x),h=Math.abs(g.y-drag.g.y);
 const mq=$('#marquee');mq.style.display='block';mq.style.transform='translate3d('+x+'px,'+y+'px,0)';mq.style.width=w+'px';mq.style.height=h+'px';drag.rect={x,y,w,h}}
 else if(drag.m==='port'){const g=toGraph(e.clientX,e.clientY),p=portPos(drag.from,'out');
-drag.path.setAttribute('d','M'+p.x+','+p.y+' C'+(p.x-60)+','+p.y+' '+(g.x+60)+','+g.y+' '+g.x+','+g.y)}
+drag.path.setAttribute('d',bez(p.x,p.y,g.x,g.y,lane!=='h'))}
 panMs+=performance.now()-t0;panN++;window.__panMs=+(panMs/panN).toFixed(3);
 },{passive:true});
 stage.addEventListener('pointerup',e=>{

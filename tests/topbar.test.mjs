@@ -27,12 +27,13 @@ test('canvas top bar: every visible button is inside the viewport at 390 and 360
         for (const b of document.querySelectorAll('#top button')) {
           const q = b.getBoundingClientRect();
           if (q.width === 0 || q.height === 0) continue;
-          out.btns.push({id: b.id || b.textContent.trim().slice(0, 12), l: Math.round(q.left), r: Math.round(q.right)});
+          out.btns.push({id: b.id || b.textContent.trim().slice(0, 12), l: Math.round(q.left), r: Math.round(q.right), h: Math.round(q.height)});
         }
         return out;
       });
       assert.ok(r.mob, `${w}: mobile layout active`);
       for (const id of ['savebtn', 'go']) assert.ok(r.btns.some((b) => b.id === id), `${w}: #${id} is visible`);
+      for (const b of r.btns) assert.ok(b.h >= 44, `${w}: ${b.id} is ${b.h}px high, needs 44`);
       for (const b of r.btns) assert.ok(b.l >= 0 && b.r <= r.inner, `${w}: ${b.id} at ${b.l}..${b.r} is outside 0..${r.inner}`);
     }
   } finally {

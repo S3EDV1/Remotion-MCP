@@ -23,6 +23,10 @@ export const PAIRS = [
   ['port-title', 'panel', 3, 'port title'], ['port-text', 'panel', 3, 'port text'], ['port-image', 'panel', 3, 'port image'],
   ['port-voice', 'panel', 3, 'port voice'], ['port-music', 'panel', 3, 'port music'], ['port-export', 'panel', 3, 'port export'],
   ['bone', 'accent-deep', 4.5, 'text in warning box'],
+  ['bone', 'node', 4.5, 'node title on node surface'], ['bone-2', 'node', 4.5, 'node small text on node surface'],
+  ['bone', 'panel-2', 4.5, 'node body row text'], ['bone-2', 'panel-2', 4.5, 'chip text on panel-2'],
+  ['out', 'node', 3, 'output port / active wire on node (non-text)'], ['out', 'ink', 3, 'active wire on canvas (non-text)'],
+  ['wire', 'ink', 3, 'wire on canvas (non-text)'], ['bone', 'ink', 3, 'input port ring contrast (non-text)'],
 ];
 export function run() {
   return PAIRS.map(([f, b, min, what]) => ({f, b, min, what, r: ratio(tok[f], tok[b])})).map((x) => ({...x, ok: x.r >= x.min}));

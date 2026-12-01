@@ -36,3 +36,16 @@ test('motion: only transform/opacity animate and prefers-reduced-motion disables
   const all = ['tokens.css', 'app.css', 'canvas/canvas.css'].map((f) => readFileSync(new URL('../editor/public/' + f, import.meta.url), 'utf8')).join('\n');
   for (const m of all.matchAll(/transition:\s*([^;}]+)/g)) assert.ok(/^(none|(transform|opacity)\b)/.test(m[1].trim()) || /^(transform|opacity)/.test(m[1].trim()), 'transition ' + m[1]);
 });
+
+test('node look: flat node surface (no tint fill), cubic wires, 10px ports on the edge, orange only on output ports and active wires', () => {
+  const css = readFileSync(new URL('../editor/public/canvas/canvas.css', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../editor/public/canvas/index.html', import.meta.url), 'utf8');
+  assert.ok(!/\.node\[data-type[^{]*\]\s*\{[^}]*background/.test(css), 'no per-type background on .node');
+  assert.match(css, /\.node\{[^}]*background:var\(--node\)/);
+  assert.ok(!/elbow/.test(js), 'no elbow wires');
+  assert.match(js, /' C'/, 'wires are cubic bezier paths');
+  assert.match(css, /\.node \.port\{[^}]*inline-size:10px;block-size:10px/);
+  assert.match(css, /#wires path\{[^}]*stroke:var\(--wire\);stroke-width:1\.5/);
+  const outUse = [...css.matchAll(/[^\n}]*var\(--out\)[^\n}]*/g)].map((m) => m[0]);
+  for (const u of outUse) assert.ok(/port|wires|#pulse/.test(u), 'var(--out) used outside ports/wires: ' + u);
+});

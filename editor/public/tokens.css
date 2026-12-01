@@ -22,14 +22,10 @@
   --line:rgba(255,255,255,.09);--line2:#393837;--line-soft:rgba(255,255,255,.06);
   /* node tints (surfaces) and port colours (data type) */
   --t-red:#3a1c1c;--t-amber:#3a3016;--t-blue:#18263f;--t-green:#1b2a1a;--t-violet:#2a2040;--t-grey:#262626;
-  --grad-title:linear-gradient(270deg,#4a2222,#1a1010);
-  --grad-text:linear-gradient(270deg,#4a3d18,#1c1810);
-  --grad-image:linear-gradient(270deg,#1f3355,#10151f);
-  --grad-voice:linear-gradient(270deg,#223a22,#111a11);
-  --grad-music:linear-gradient(270deg,#33285a,#15111f);
-  --grad-export:linear-gradient(270deg,#3a3a3a,#171717);
   --grad-frame:linear-gradient(160deg,#241716,#0d0d0d 70%);
   --port-title:#e58a85;--port-text:#e6c675;--port-image:#8fb3fa;--port-voice:#7fd9a0;--port-music:#b9a2f3;--port-export:#cfcfcf;
+  /* node look (Lumora): flat node surface, grey wires, orange only on output ports and active wires */
+  --node:#141414;--node-line:rgba(255,255,255,.12);--node-hi:rgba(255,255,255,.05);--out:#F0764A;--wire:#9a9a9a;--glow:rgba(204,74,70,.16);
   /* icon wells */
   --well:#f2f2f2;--well-ink:#111111;
   /* scrim + shadow (no blur-heavy effects) */
