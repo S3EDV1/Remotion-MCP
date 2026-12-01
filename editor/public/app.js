@@ -1,0 +1,350 @@
+// مونتاج — the Arabic editor, flatbed film transport design.
+// One honest rule everywhere: the UI never says a video exists before the file
+// is on disk, and never queues a render it cannot run.
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const api = async (path, opts) => {
+  const r = await fetch(path, opts ? {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(opts)} : undefined);
+  const j = await r.json().catch(() => ({}));
+  return {status: r.status, body: j};
+};
+
+const RATIOS = ['9x16', '16x9', '1x1', '4x5'];
+const RATIO_LABEL = {'9x16': 'طولي 9:16', '16x9': 'عرضي 16:9', '1x1': 'مربع 1:1', '4x5': '٤:٥'};
+const SCENE_TYPES = {title: 'عنوان', text: 'نص', bullets: 'نقاط', outro: 'خاتمة'};
+const RATIO_KEY = {'9x16': '9:16', '16x9': '16:9', '1x1': '1:1', '4x5': '4:5'};
+
+function blankTimeline() {
+  return {
+    meta: {title: 'مشروع جديد', lang: 'ar', dir: 'rtl', fps: 30},
+    theme: {bg1: '#191b1a', bg2: '#2a2d29', accent: '#e05a4b', text: '#d8cbb4', muted: '#a89e8c'},
+    scenes: [
+      {id: 's1', type: 'title', durationSec: 3, kicker: '', text: 'العنوان الرئيسي'},
+      {id: 's2', type: 'text', durationSec: 4, kicker: '', text: 'جملة الفيديو هنا'},
+      {id: 's3', type: 'outro', durationSec: 3, kicker: '', text: 'الخاتمة'},
+    ],
+  };
+}
+
+const S = {
+  route: location.hash.replace('#', '') || '/editor',
+  projectId: null,
+  projectName: 'مشروع جديد',
+  tl: blankTimeline(),
+  sel: 0,
+  scrub: 0,
+  ratio: '9x16',
+  worker: {alive: false},
+  tasks: [],
+  projects: [],
+  msg: null,
+  problems: [],
+  dirty: false,
+  activeTask: null,
+};
+
+window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/editor'; S.msg = null; render(); });
+
+async function refreshState() {
+  const {body} = await api('/api/state');
+  if (body.worker) S.worker = body.worker;
+  if (body.tasks) S.tasks = body.tasks;
+  if (body.projects) S.projects = body.projects;
+}
+setInterval(async () => {
+  if (S.route === '/tasks' || S.activeTask) { await refreshState(); render(); }
+}, 3000);
+
+const totalSec = () => S.tl.scenes.reduce((a, s) => a + (Number(s.durationSec) || 0), 0);
+const sceneAt = (t) => {
+  let acc = 0;
+  for (let i = 0; i < S.tl.scenes.length; i++) {
+    const d = Number(S.tl.scenes[i].durationSec) || 0;
+    if (t < acc + d) return {i, local: t - acc};
+    acc += d;
+  }
+  return {i: S.tl.scenes.length - 1, local: 0};
+};
+const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const frames = () => Math.round(totalSec() * (S.tl.meta.fps || 30));
+
+// ---------- console bar ----------
+function consoleBar() {
+  const w = S.worker;
+  const lampCls = w.alive ? (S.tasks.some((t) => t.state === 'running') ? 'lamp busy' : 'lamp on') : 'lamp';
+  const lampTxt = w.alive ? (S.tasks.some((t) => t.state === 'running') ? 'العامل بيرندر' : 'العامل متصل') : 'الرندر غير متصل';
+  const on = (r) => (S.route === r ? 'on' : '');
+  return `
+  <header class="console">
+    <div class="brand">مو<b>ن</b>تاج</div>
+    <nav>
+      <a href="#/editor" class="${on('/editor')}">طاولة المونتاج</a>
+      <a href="#/projects" class="${on('/projects')}">المشاريع</a>
+      <a href="#/tasks" class="${on('/tasks')}">سجل المهام</a>
+    </nav>
+    <div class="spacer"></div>
+    <span class="${lampCls}"><i></i>${lampTxt}</span>
+  </header>`;
+}
+
+// ---------- film strip ----------
+function strip() {
+  const cells = S.tl.scenes.map((sc, i) => `
+    <div class="frame-cell ${i === S.sel ? 'sel' : ''}" data-scene="${i}">
+      <span class="fno">${String(i + 1).padStart(2, '0')}</span>
+      <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
+      <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
+      <span class="fd">${sc.durationSec || 0}ث · ${SCENE_TYPES[sc.type] || sc.type}</span>
+    </div>`).join('');
+  return `
+  <div class="strip-wrap">
+    <div class="strip">${cells}<button class="frame-add" data-act="add-scene" title="أضف مشهد">+</button></div>
+    <div class="counters">
+      <span>المشاهد <b>${S.tl.scenes.length}</b></span>
+      <span>المدة <b>${fmt(totalSec())}</b></span>
+      <span>الإطارات <b>${frames()}</b></span>
+      <span>المعاينة <b>${RATIO_LABEL[S.ratio]}</b></span>
+      ${S.dirty ? '<span style="color:var(--red-lit)">تعديلات غير محفوظة</span>' : ''}
+    </div>
+  </div>`;
+}
+
+// ---------- inspection gate ----------
+function gate() {
+  const sc = S.tl.scenes[S.sel];
+  const th = S.tl.theme;
+  const cls = S.ratio === '9x16' ? 'tall' : S.ratio === '1x1' ? 'sq' : S.ratio === '4x5' ? 'w45' : '';
+  const titleSize = S.ratio === '9x16' ? 30 : S.ratio === '16x9' ? 34 : 26;
+  const bodySize = S.ratio === '9x16' ? 19 : S.ratio === '16x9' ? 21 : 17;
+  const mainSize = sc && (sc.type === 'title' || sc.type === 'outro') ? titleSize : bodySize;
+  const body = sc ? `
+    ${sc.kicker ? `<div class="pv-kicker" style="font-size:${bodySize - 4}px;color:${th.accent}">${esc(sc.kicker)}</div>` : ''}
+    ${sc.type === 'bullets'
+      ? (sc.items || []).map((it) => `<div class="pv-item" style="font-size:${bodySize - 2}px;color:${th.text};border-color:${th.accent}">${esc(it)}</div>`).join('')
+      : `<div class="pv-text" style="font-size:${mainSize}px;color:${th.text}">${esc(sc.textByRatio?.[RATIO_KEY[S.ratio]] || sc.text || '')}</div>`}
+  ` : '<div class="pv-text">مفيش مشاهد</div>';
+  return `
+  <div class="gate">
+    <div class="gate-head"><span class="dot"></span>بوابة الفحص · معاينة تقريبية — الشكل النهائي بيتحدد في الرندر</div>
+    <div class="gate-view">
+      <div class="screen ${cls}" lang="ar" dir="rtl" style="background:linear-gradient(160deg, ${th.bg1}, ${th.bg2})">
+        ${body}
+        <span class="approx">معاينة تقريبية</span>
+      </div>
+    </div>
+    <div class="transport">
+      <div class="dial" data-act="dial" title="قدّم ثانية">▶|</div>
+      <input type="range" min="0" max="${totalSec()}" step="0.1" value="${S.scrub}" data-input="scrub">
+      <div class="tc">${fmt(S.scrub)} / ${fmt(totalSec())}</div>
+    </div>
+  </div>`;
+}
+
+// ---------- properties bench ----------
+function bench() {
+  const sc = S.tl.scenes[S.sel];
+  const seg = RATIOS.map((r) => `<button class="${S.ratio === r ? 'on' : ''}" data-ratio="${r}">${RATIO_LABEL[r]}</button>`).join('');
+  const sceneEditor = sc ? `
+    <div class="plate">
+      <h3>المشهد ${String(S.sel + 1).padStart(2, '0')}</h3>
+      <div class="field"><label>النوع</label>
+        <select data-field="type">${Object.entries(SCENE_TYPES).map(([k, v]) => `<option value="${k}" ${sc.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      </div>
+      <div class="row">
+        <div class="field"><label>المدة بالثواني</label><input type="number" min="0.5" max="60" step="0.5" value="${sc.durationSec}" data-field="durationSec"></div>
+        <div class="field"><label>السطر الصغير (كيكر)</label><input type="text" value="${esc(sc.kicker || '')}" data-field="kicker" maxlength="40"></div>
+      </div>
+      ${sc.type === 'bullets'
+        ? `<div class="field"><label>النقاط (سطر لكل نقطة، حد أقصى ٥)</label><textarea data-field="items">${esc((sc.items || []).join('\n'))}</textarea></div>`
+        : `<div class="field"><label>النص</label><textarea data-field="text">${esc(sc.text || '')}</textarea></div>
+           <div class="field"><label>نص مخصص لمقاس ${RATIO_LABEL[S.ratio]} (اختياري)</label><textarea data-field="textByRatio" placeholder="سيبه فاضي لو نفس النص ينفع">${esc(sc.textByRatio?.[RATIO_KEY[S.ratio]] || '')}</textarea></div>`}
+      <div class="row">
+        <button class="btn ghost small" data-act="dup-scene">كرّر المشهد</button>
+        <button class="btn ghost small" data-act="del-scene">احذف المشهد</button>
+      </div>
+    </div>` : '';
+  return `
+  <div class="bench">
+    <div class="plate">
+      <h3>المشروع</h3>
+      <div class="field"><label>الاسم</label><input type="text" value="${esc(S.tl.meta.title)}" data-meta="title" maxlength="120"></div>
+      <div class="row">
+        <div class="field"><label>إطارات/ثانية</label><input type="number" min="1" max="60" step="1" value="${S.tl.meta.fps}" data-meta="fps"></div>
+        <div class="field"><label>الاتجاه</label><select data-meta="dir"><option value="rtl" selected>يمين لشمال</option><option value="ltr" ${S.tl.meta.dir === 'ltr' ? 'selected' : ''}>شمال ليمين</option></select></div>
+      </div>
+      <div class="row">
+        <button class="btn ghost small" data-act="save">احفظ المشروع</button>
+        <button class="btn ghost small" data-act="new">مشروع جديد</button>
+      </div>
+    </div>
+    ${sceneEditor}
+    <div class="plate">
+      <h3>التصدير</h3>
+      <div class="field"><label>المقاس</label><div class="seg">${seg}</div></div>
+      <button class="btn" data-act="export">ولّد الفيديو</button>
+      ${S.worker.alive ? '' : '<p style="font-size:12px;color:var(--bone-dim);margin-top:8px">العامل مش شغال دلوقتي. أول ما تدوس توليد هنحاول نشغّله على الجهاز ده؛ لو مقدرناش هنقولك بصراحة ومش هنعمل مهمة وهمية.</p>'}
+    </div>
+  </div>`;
+}
+
+// ---------- ribbons ----------
+function ribbons() {
+  const tot = totalSec() || 1;
+  const pics = S.tl.scenes.map((sc, i) => `<div class="clip pic ${i === S.sel ? 'sel' : ''}" data-scene="${i}" style="width:${Math.max(6, (sc.durationSec / tot) * 100)}%">${i + 1}</div>`).join('');
+  const tits = S.tl.scenes.map((sc, i) => `<div class="clip tit ${i === S.sel ? 'sel' : ''}" data-scene="${i}" style="width:${Math.max(6, (sc.durationSec / tot) * 100)}%">${esc((sc.text || (sc.items || [])[0] || '').slice(0, 18))}</div>`).join('');
+  return `
+  <div class="ribbons">
+    <div class="ribbon"><span class="rl">الصورة</span><div class="track">${pics}</div></div>
+    <div class="ribbon"><span class="rl">النصوص</span><div class="track">${tits}</div></div>
+    <div class="ribbon"><span class="rl">الصوت</span><div class="track"><div class="clip empty">الصوت في مرحلة لاحقة، المسار ده محجوز بس</div></div></div>
+  </div>`;
+}
+
+function banner() {
+  if (!S.msg && !S.problems.length) return '';
+  const cls = S.msg?.kind === 'err' ? 'err' : S.msg?.kind === 'ok' ? 'okb' : 'note';
+  const probs = S.problems.length
+    ? `<ul class="problems">${S.problems.map((p) => `<li><code>${esc(p.field || '')}</code> ${esc(p.message)}</li>`).join('')}</ul>` : '';
+  return `<div class="banner ${cls}">${esc(S.msg?.text || '')}${probs}</div>`;
+}
+
+// ---------- pages ----------
+function editorPage() {
+  return strip() + banner() + `<div class="deck">${gate()}${bench()}</div>` + ribbons();
+}
+
+function projectsPage() {
+  const list = S.projects.length ? S.projects.map((p) => `
+    <div class="card">
+      <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes} مشاهد · آخر تعديل ${esc((p.updatedAt || '').slice(0, 16).replace('T', ' '))}</div></div>
+      <button class="btn ghost small" data-open="${p.id}">افتح</button>
+    </div>`).join('') : '<div class="card"><div class="grow">مفيش مشاريع محفوظة لسه. ابدأ من طاولة المونتاج واعمل احفظ.</div></div>';
+  return `<div class="page"><h2>المشاريع المحفوظة</h2>${banner()}${list}</div>`;
+}
+
+const STATE_AR = {queued: 'في الانتظار', running: 'بيرندر', done: 'خلص', failed: 'فشل', stopped: 'اتوقف'};
+function tasksPage() {
+  const w = S.worker;
+  const wtxt = w.alive ? `العامل شغال (pid ${w.pid})` : 'الرندر غير متصل: مفيش عامل شغال على الجهاز. شغّله بـ npm run worker، أو اعمل تصدير من المحرر وهو هيحاول يشغّله.';
+  const list = S.tasks.length ? S.tasks.map((t) => `
+    <div class="card">
+      <div class="grow">
+        <div class="t">${esc(t.projectName || t.id)} <span class="badge ${t.state}">${STATE_AR[t.state] || t.state}</span></div>
+        <div class="s">${t.id} · ${RATIO_LABEL[t.ratio] || t.ratio} · ${esc((t.createdAt || '').slice(11, 19))}${t.renderSeconds != null ? ` · رندر في ${t.renderSeconds}ث` : ''}${t.bytes ? ` · ${Math.round(t.bytes / 1024)} ك.ب` : ''}</div>
+        ${t.state === 'running' ? `<div class="meter"><i style="width:${t.progress}%"></i></div>` : ''}
+        ${t.error ? `<div class="errtext">${esc(t.error.code)}: ${esc(t.error.message)}</div>` : ''}
+      </div>
+      ${t.videoUrl ? `<video class="player" controls preload="metadata" src="${t.videoUrl}"></video>` : ''}
+    </div>`).join('') : '<div class="card"><div class="grow">مفيش مهام لسه.</div></div>';
+  return `<div class="page"><h2>سجل المهام</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${list}</div>`;
+}
+
+// ---------- render & events ----------
+function render() {
+  const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : editorPage();
+  $('#app').innerHTML = consoleBar() + page;
+}
+
+function mutate(fn) { fn(); S.dirty = true; render(); }
+
+document.addEventListener('click', async (e) => {
+  const cell = e.target.closest('[data-scene]');
+  if (cell) { S.sel = Number(cell.dataset.scene); const t0 = S.tl.scenes.slice(0, S.sel).reduce((a, s) => a + (Number(s.durationSec) || 0), 0); S.scrub = t0; render(); return; }
+  const ratioBtn = e.target.closest('[data-ratio]');
+  if (ratioBtn) { S.ratio = ratioBtn.dataset.ratio; render(); return; }
+  const openBtn = e.target.closest('[data-open]');
+  if (openBtn) {
+    const {body} = await api(`/api/projects/${openBtn.dataset.open}`);
+    if (body.ok) { S.projectId = body.project.id; S.projectName = body.project.name; S.tl = body.project.timeline; S.sel = 0; S.scrub = 0; S.dirty = false; location.hash = '#/editor'; S.msg = {kind: 'ok', text: `اتفتح «${body.project.name}»`}; render(); }
+    return;
+  }
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (!act) return;
+  if (act === 'add-scene') mutate(() => {
+    const n = S.tl.scenes.length + 1;
+    S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: `مشهد ${n}`});
+    S.sel = S.tl.scenes.length - 1;
+  });
+  if (act === 'del-scene') mutate(() => { if (S.tl.scenes.length > 1) { S.tl.scenes.splice(S.sel, 1); S.sel = Math.max(0, S.sel - 1); } });
+  if (act === 'dup-scene') mutate(() => {
+    const c = JSON.parse(JSON.stringify(S.tl.scenes[S.sel]));
+    c.id = `s${Date.now().toString(36)}`;
+    S.tl.scenes.splice(S.sel + 1, 0, c); S.sel += 1;
+  });
+  if (act === 'dial') { S.scrub = Math.min(totalSec(), S.scrub + 1); const at = sceneAt(S.scrub); S.sel = at.i; render(); }
+  if (act === 'new') { S.projectId = null; S.tl = blankTimeline(); S.sel = 0; S.scrub = 0; S.dirty = false; S.msg = {kind: 'note', text: 'مشروع جديد فاضي'}; render(); }
+  if (act === 'save') {
+    S.tl.meta.title = S.tl.meta.title || 'مشروع';
+    const {status, body} = await api('/api/projects', {id: S.projectId, name: S.tl.meta.title, timeline: S.tl});
+    if (body.ok) { S.projectId = body.project.id; S.dirty = false; S.problems = body.warnings || []; S.msg = {kind: 'ok', text: `اتحفظ «${body.project.name}»`}; }
+    else { S.msg = {kind: 'err', text: 'المشروع مرفوض، صلّح الحقول دي:'}; S.problems = body.problems || []; }
+    render();
+  }
+  if (act === 'export') {
+    S.msg = {kind: 'note', text: 'بنتحقق من المشروع ونجهز المهمة…'}; S.problems = []; render();
+    const save = await api('/api/projects', {id: S.projectId, name: S.tl.meta.title, timeline: S.tl});
+    if (!save.body.ok) { S.msg = {kind: 'err', text: 'التصدير اتوقف: المشروع فيه أخطاء لازم تتصلح الأول.'}; S.problems = save.body.problems || []; render(); return; }
+    S.projectId = save.body.project.id; S.dirty = false;
+    const {status, body} = await api('/api/render', {projectId: S.projectId, timeline: S.tl, ratio: S.ratio, name: S.tl.meta.title});
+    if (body.ok) {
+      S.activeTask = body.task.id;
+      S.msg = {kind: 'ok', text: `المهمة ${body.task.id} في الطابور${body.worker.started ? '، والعامل اتشغّل دلوقتي' : ''}. تابعها من سجل المهام.`};
+      pollTask(body.task.id);
+    } else if (status === 503) {
+      S.msg = {kind: 'err', text: 'الرندر غير متصل: مقدرناش نشغّل العامل على الجهاز ده. مفيش مهمة اتعملت. شغّل npm run worker بنفسك وجرب تاني.'};
+    } else {
+      S.msg = {kind: 'err', text: `التصدير مرفوض: ${body.error?.message || ''}`}; S.problems = body.problems || [];
+    }
+    render();
+  }
+});
+
+async function pollTask(id) {
+  for (let i = 0; i < 240; i++) {
+    await new Promise((r) => setTimeout(r, 2500));
+    const {body} = await api(`/api/tasks/${id}`);
+    if (!body.ok) return;
+    const t = body.task;
+    S.worker = body.worker || S.worker;
+    await refreshState();
+    if (['done', 'failed', 'stopped'].includes(t.state)) {
+      S.activeTask = null;
+      S.msg = t.state === 'done'
+        ? {kind: 'ok', text: `الفيديو خلص في ${t.renderSeconds}ث. هتلاقيه في سجل المهام.`}
+        : {kind: 'err', text: t.state === 'stopped' ? 'المهمة اتوقفت: العامل بطل قبل ما تخلص. شغّل العامل وجرب تاني.' : `المهمة فشلت: ${t.error?.code || ''}`};
+      render();
+      return;
+    }
+    render();
+  }
+}
+
+document.addEventListener('input', (e) => {
+  const f = e.target.dataset.field;
+  const m = e.target.dataset.meta;
+  if (e.target.dataset.input === 'scrub') { S.scrub = Number(e.target.value); const at = sceneAt(S.scrub); S.sel = at.i; render(); return; }
+  if (m) {
+    if (m === 'fps') S.tl.meta.fps = Number(e.target.value) || 30;
+    else S.tl.meta[m] = e.target.value;
+    S.dirty = true; return;
+  }
+  if (!f) return;
+  const sc = S.tl.scenes[S.sel];
+  if (!sc) return;
+  S.dirty = true;
+  if (f === 'durationSec') sc.durationSec = Number(e.target.value) || 1;
+  else if (f === 'type') { sc.type = e.target.value; if (sc.type === 'bullets' && !sc.items) { sc.items = [sc.text || 'نقطة']; delete sc.text; } if (sc.type !== 'bullets' && !sc.text) sc.text = (sc.items || [])[0] || ''; render(); }
+  else if (f === 'items') sc.items = e.target.value.split('\n').filter((x) => x.trim());
+  else if (f === 'textByRatio') {
+    const k = RATIO_KEY[S.ratio];
+    sc.textByRatio = sc.textByRatio || {};
+    if (e.target.value.trim()) sc.textByRatio[k] = e.target.value; else delete sc.textByRatio[k];
+    if (!Object.keys(sc.textByRatio).length) delete sc.textByRatio;
+  }
+  else sc[f] = e.target.value;
+});
+// re-render text-heavy views without losing focus mid-typing
+document.addEventListener('change', () => render());
+
+(async () => { await refreshState(); render(); })();
