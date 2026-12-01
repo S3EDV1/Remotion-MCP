@@ -1,0 +1,511 @@
+diff --git a/README.md b/README.md
+index 87372f4..5b39a7e 100644
+--- a/README.md
++++ b/README.md
+@@ -55,6 +55,10 @@ name, id and secret is yours. Free Cloudflare plan is enough to start.
+ Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
+ Tests (no Cloudflare account needed): `npm run test:cloud`.
+ 
++**Running the tests:** use `npm test`. Its `pretest` step downloads the headless browser once; several
++test files run in parallel and, on a cold machine, a file run on its own can race another for that
++download and fail on a half-written zip. That is a test-harness race, not a product failure.
++
+ **The editor on the Worker.** `cloud/wrangler.toml` bundles `editor/public` as static assets and the
+ Worker serves it, so the editor and the API share one origin: the session cookie is first-party
+ (`SameSite=Strict`), no CORS, no CSRF token. Pages are gated; the login page and the static files
+@@ -143,3 +147,26 @@ upload is rejected because the run is no longer in flight.
+ ## Look and fonts
+ 
+ All interface colours live in `editor/public/tokens.css`. `npm test` fails on any colour literal elsewhere in `editor/public`, on blur/filter/WebGL, and on a token pair below its contrast target (`node scripts/contrast.mjs` prints the ratios). Fonts are self-hosted from `editor/public/fonts/` (Cairo and IBM Plex Mono, SIL Open Font License, licence files included). There is no CDN at runtime.
++
++## Speech with Piper (`tts-piper`)
++
++`core/piper.mjs` turns a line of text into a WAV with Piper. Nothing large lives in this repo: the
++engine is a Python package installed at runtime and the voice is a model file downloaded at runtime.
++
++- Engine: `piper-tts` (GPL-3.0-or-later), version 1.5 or newer. `python3 -m venv ~/.venvs/piper && ~/.venvs/piper/bin/pip install piper-tts`.
++- Voice `ar_JO-clartts-medium` (**CC BY 4.0**, attribution required). Download
++  `ar_JO-clartts-medium.onnx` and `ar_JO-clartts-medium.onnx.json` from the piper-voices repo into
++  `~/.remotion-mcp/piper/`. The model must be **63221984** bytes with
++  sha256 `51b34b7b88800a6c76ec6e7ea9a6f968b7c8a76803ca7cf4410b0fc801bc8a09`; the code checks it before use
++  and refuses a file that does not match.
++- Point at a different install with `RMCP_PIPER_PYTHON` (a venv's python) or `RMCP_PIPER_BIN` (a
++  `piper` binary), and `RMCP_PIPER_MODEL_DIR` for the folder holding the model.
++- `npm run tts -- "أهلاً بكم" out.wav` writes the WAV and `out.wav.licence.json`, which records the voice,
++  its licence, the engine and its licence, and the hashes of the text and the audio.
++- The `ar_JO-kareem-*` voices are **not** offered: they carry no licence of their own.
++- Every refusal has its own code: `PIPER_ENGINE_MISSING`, `PIPER_MODEL_MISSING`,
++  `PIPER_MODEL_INCOMPLETE` (the `.json` beside the model is required), `PIPER_MODEL_BAD_SHA`,
++  `PIPER_TEXT_EMPTY`, `PIPER_TEXT_TOO_LONG`, `PIPER_FAILED`.
++
++The node is registered as `tts-piper` with status `implemented`: the audio it produces is real, but no
++render consumes it yet, so it is not `tested`.
+diff --git a/core/nodes.mjs b/core/nodes.mjs
+index cd5656c..5f7814f 100644
+--- a/core/nodes.mjs
++++ b/core/nodes.mjs
+@@ -1,4 +1,4 @@
+-// The node registry: fifteen flat kebab-case ids, in plan order, with the params
++// The node registry: sixteen flat kebab-case ids, in plan order, with the params
+ // each one takes and what the code can actually do today.
+ //
+ // Status is about the code, not the plan:
+@@ -32,6 +32,9 @@ export const NODE_TYPES = [
+    params: {fit: 'string', crop: 'string', focus: 'string'}},
+   {id: 'arabic-typography-fixer', ar: 'مظبّط الخط العربي', input: 'scenes', output: 'scenes+report', status: 'registered',
+    params: {font: 'string', maxLineChars: 'number'}},
++  {id: 'tts-piper', ar: 'توليد صوت · Piper', input: 'text', output: 'audio', status: 'implemented',
++   params: {voice: 'string', speed: 'number', text: 'string'},
++   note: 'core/piper.mjs: the engine (GPL-3.0-or-later) is installed at runtime and the voice model (CC BY 4.0) is downloaded at runtime and checksum-verified; attribution is recorded with the audio. Not yet consumed by the renderer, so not "tested"'},
+   {id: 'audio-upload', ar: 'رفع تعليق صوتي', input: 'file', output: 'audio', status: 'registered',
+    params: {trimStartSec: 'number', level: 'number'}},
+   {id: 'captions-from-script', ar: 'ترجمة من السكريبت', input: 'script', output: 'captions', status: 'planned',
+diff --git a/core/piper.mjs b/core/piper.mjs
+new file mode 100644
+index 0000000..797cb4f
+--- /dev/null
++++ b/core/piper.mjs
+@@ -0,0 +1,197 @@
++// Piper TTS: the voice engine behind the `tts-piper` node.
++//
++// Nothing large is committed: the engine is a Python package installed at runtime (GPL-3.0-or-later)
++// and the voice is a model file downloaded at runtime (CC BY 4.0, attribution required). This module
++// resolves both, refuses loudly when either is missing, checks the model's checksum before use, and
++// returns a real WAV with its duration read from the file itself.
++import {spawn} from 'node:child_process';
++import {createHash} from 'node:crypto';
++import {existsSync, mkdirSync, readFileSync, statSync, writeFileSync, unlinkSync} from 'node:fs';
++import {homedir} from 'node:os';
++import {dirname, join} from 'node:path';
++
++export class PiperError extends Error {
++  constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); }
++}
++
++// One entry per voice, each checked on its own. The engine licence never carries a voice licence.
++export const VOICES = {
++  'ar_JO-clartts-medium': {
++    file: 'ar_JO-clartts-medium.onnx',
++    config: 'ar_JO-clartts-medium.onnx.json',
++    bytes: 63221984,
++    sha256: '51b34b7b88800a6c76ec6e7ea9a6f968b7c8a76803ca7cf4410b0fc801bc8a09',
++    lang: 'ar',
++    label: 'العربية (فصحى)',
++    licence: 'CC BY 4.0',
++    attribution: 'Voice: ar_JO-clartts-medium (CC BY 4.0) · Engine: Piper (GPL-3.0-or-later)',
++    minEngine: '1.5.0',
++    url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/clartts/medium/ar_JO-clartts-medium.onnx',
++  },
++};
++// Named so the registry and the UI never offer a voice that has not been checked.
++export const EXCLUDED_VOICES = {
++  'ar_JO-kareem-low': 'no licence of its own; trained on a base that does not allow redistributing the voice',
++  'ar_JO-kareem-medium': 'no licence of its own; trained on a base that does not allow redistributing the voice',
++};
++
++const dataDir = () => process.env.RMCP_DATA_DIR || join(homedir(), '.remotion-mcp');
++export const modelDir = () => process.env.RMCP_PIPER_MODEL_DIR || join(dataDir(), 'piper');
++export const engineBin = () => process.env.RMCP_PIPER_BIN || join(modelDir(), 'bin', 'piper');
++export const enginePython = () => process.env.RMCP_PIPER_PYTHON || 'python3';
++
++const run = (cmd, args, {input, timeoutMs = 120000} = {}) => new Promise((resolve) => {
++  let child;
++  try {
++    child = spawn(cmd, args, {stdio: ['pipe', 'pipe', 'pipe']});
++  } catch (e) {
++    resolve({code: -1, out: '', err: String(e?.message || e)});
++    return;
++  }
++  let out = '', err = '';
++  const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, timeoutMs);
++  child.stdout.on('data', (d) => { out += d; });
++  child.stderr.on('data', (d) => { err += d; });
++  child.on('error', (e) => { clearTimeout(t); resolve({code: -1, out, err: String(e?.message || e)}); });
++  child.on('close', (code) => { clearTimeout(t); resolve({code, out, err}); });
++  if (input != null) { child.stdin.end(input); } else { child.stdin.end(); }
++});
++
++// ---- WAV: read the duration from the file, do not guess it from the text
++export function wavInfo(buf) {
++  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
++    throw new PiperError('PIPER_BAD_WAV', 'the engine did not produce a WAV file');
++  }
++  let off = 12, byteRate = 0, dataBytes = 0, sampleRate = 0, channels = 0;
++  while (off + 8 <= buf.length) {
++    const id = buf.toString('ascii', off, off + 4);
++    const size = buf.readUInt32LE(off + 4);
++    if (id === 'fmt ' && off + 16 <= buf.length) {
++      channels = buf.readUInt16LE(off + 10);
++      sampleRate = buf.readUInt32LE(off + 12);
++      byteRate = buf.readUInt32LE(off + 16);
++    } else if (id === 'data') {
++      dataBytes = Math.min(size, buf.length - off - 8);
++    }
++    off += 8 + size + (size % 2);
++  }
++  if (!byteRate || !dataBytes) throw new PiperError('PIPER_BAD_WAV', 'the WAV has no audio data');
++  return {sampleRate, channels, durationSec: Number((dataBytes / byteRate).toFixed(3)), bytes: buf.length};
++}
++
++// ---- model: present, the right size, and the checksum from this file
++const shaCache = new Map();
++export function modelSha256(path) {
++  if (shaCache.has(path)) return shaCache.get(path);
++  const buf = readFileSync(path);
++  const hex = createHash('sha256').update(buf).digest('hex');
++  shaCache.set(path, hex);
++  return hex;
++}
++
++export function voiceStatus(voiceId = 'ar_JO-clartts-medium', voices = VOICES) {
++  const v = voices[voiceId];
++  if (!v) return {id: voiceId, ok: false, code: 'PIPER_VOICE_UNKNOWN', message: `unknown voice ${voiceId}`};
++  const path = process.env.RMCP_PIPER_MODEL && voiceId === 'ar_JO-clartts-medium' ? process.env.RMCP_PIPER_MODEL : join(modelDir(), v.file);
++  if (!existsSync(path)) {
++    return {id: voiceId, ok: false, code: 'PIPER_MODEL_MISSING', path, message: `the voice model is not on this machine (${path})`, licence: v.licence};
++  }
++  // Piper needs the voice's json beside the model; half a voice is not a voice.
++  const cfg = process.env.RMCP_PIPER_MODEL && voiceId === 'ar_JO-clartts-medium'
++    ? `${process.env.RMCP_PIPER_MODEL}.json`
++    : join(modelDir(), v.config || `${v.file}.json`);
++  if (!existsSync(cfg)) {
++    return {id: voiceId, ok: false, code: 'PIPER_MODEL_INCOMPLETE', path, missing: cfg, message: `the voice model is missing its config file (${cfg})`, licence: v.licence};
++  }
++  const bytes = statSync(path).size;
++  const sha = modelSha256(path);
++  if (sha !== v.sha256) {
++    return {id: voiceId, ok: false, code: 'PIPER_MODEL_BAD_SHA', path, bytes, sha256: sha, expected: v.sha256, message: 'the voice model file does not match its checksum; delete it and download it again', licence: v.licence};
++  }
++  return {id: voiceId, ok: true, path, bytes, sha256: sha, licence: v.licence, attribution: v.attribution, label: v.label, minEngine: v.minEngine};
++}
++
++export async function engineStatus() {
++  const bin = engineBin();
++  if (existsSync(bin)) {
++    const r = await run(bin, ['--version'], {timeoutMs: 20000});
++    if (r.code === 0) return {ok: true, kind: 'binary', path: bin, version: (r.out + r.err).trim().split('\n')[0]};
++    return {ok: false, code: 'PIPER_ENGINE_BROKEN', path: bin, message: (r.err || r.out).trim().slice(0, 300)};
++  }
++  // no binary: is the Python package importable? (pip install piper-tts in a venv)
++  const r = await run(enginePython(), ['-c', 'import piper, importlib.metadata as m; print(m.version("piper-tts"))'], {timeoutMs: 30000});
++  if (r.code === 0) return {ok: true, kind: 'python', path: enginePython(), version: r.out.trim()};
++  return {ok: false, code: 'PIPER_ENGINE_MISSING', message: 'the Piper engine is not installed here: pip install piper-tts (GPL-3.0-or-later) in a virtualenv, or set RMCP_PIPER_BIN', detail: (r.err || '').trim().slice(0, 300)};
++}
++
++export async function piperStatus(voiceId = 'ar_JO-clartts-medium', {voices = VOICES} = {}) {
++  const [engine, voice] = [await engineStatus(), voiceStatus(voiceId, voices)];
++  return {
++    ok: engine.ok && voice.ok,
++    engine,
++    voice,
++    voices: Object.entries(voices).map(([id, v]) => ({id, label: v.label, licence: v.licence, minEngine: v.minEngine})),
++    excluded: EXCLUDED_VOICES,
++    note: 'the engine is GPL-3.0-or-later and installed at runtime; each voice is licensed on its own and attribution is required where the audio is produced',
++  };
++}
++
++// ---- synthesis
++export async function synthesize({text, voiceId = 'ar_JO-clartts-medium', speed = 1, outPath, timeoutMs = 300000, voices = VOICES} = {}) {
++  const clean = String(text || '').replace(/\s+/g, ' ').trim();
++  if (!clean) throw new PiperError('PIPER_TEXT_EMPTY', 'there is no text to speak');
++  if (clean.length > 2000) throw new PiperError('PIPER_TEXT_TOO_LONG', 'the script for one scene is at most 2000 characters');
++  const voice = voiceStatus(voiceId, voices);
++  if (!voice.ok) throw new PiperError(voice.code, voice.message, {voice});
++  const engine = await engineStatus();
++  if (!engine.ok) throw new PiperError(engine.code, engine.message, {engine});
++  const out = outPath || join(modelDir(), `tts-${Date.now().toString(36)}.wav`);
++  mkdirSync(dirname(out), {recursive: true});
++  const rate = Math.min(2, Math.max(0.5, Number(speed) || 1));
++  const args = engine.kind === 'binary'
++    ? ['--model', voice.path, '--output_file', out, '--length_scale', String(1 / rate)]
++    : ['-m', 'piper', '--model', voice.path, '--output_file', out, '--length_scale', String(1 / rate)];
++  const r = await run(engine.kind === 'binary' ? engine.path : enginePython(), args, {input: clean + '\n', timeoutMs});
++  if (r.code !== 0) {
++    try { unlinkSync(out); } catch { /* nothing to remove */ }
++    throw new PiperError('PIPER_FAILED', 'the engine could not produce audio for this text', {detail: (r.err || r.out).trim().slice(0, 500), code2: r.code});
++  }
++  if (!existsSync(out)) throw new PiperError('PIPER_NO_OUTPUT', 'the engine finished but wrote no file');
++  const buf = readFileSync(out);
++  const info = wavInfo(buf);
++  return {
++    path: out,
++    bytes: info.bytes,
++    sha256: createHash('sha256').update(buf).digest('hex'),
++    durationSec: info.durationSec,
++    sampleRate: info.sampleRate,
++    channels: info.channels,
++    voice: {id: voice.id, label: voice.label, licence: voice.licence, sha256: voice.sha256},
++    engine: {kind: engine.kind, version: engine.version},
++    attribution: voice.attribution,
++    text: clean,
++  };
++}
++
++// ---- the licence record that travels with generated audio
++export function licenceRecord(result) {
++  return {
++    kind: 'tts-piper',
++    voice: result.voice.id,
++    voiceLicence: result.voice.licence,
++    engine: 'Piper',
++    engineLicence: 'GPL-3.0-or-later',
++    engineVersion: result.engine.version,
++    attribution: result.attribution,
++    textSha256: createHash('sha256').update(result.text).digest('hex'),
++    audioSha256: result.sha256,
++    durationSec: result.durationSec,
++    generatedAt: new Date().toISOString(),
++  };
++}
++
++// Write a small file the renderer can read, so a missing engine never leaves a silent scene.
++export function writeSidecar(result, path) {
++  writeFileSync(path, JSON.stringify(licenceRecord(result), null, 2));
++  return path;
++}
+diff --git a/editor/public/viewer/index.html b/editor/public/viewer/index.html
+index 4960ecc..c3f99d7 100644
+--- a/editor/public/viewer/index.html
++++ b/editor/public/viewer/index.html
+@@ -35,7 +35,15 @@ const $ = (s) => document.querySelector(s);
+ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const LABEL = {title: 'عنوان', text: 'نص', bullets: 'نقاط', outro: 'خاتمة'};
+ async function load() {
+-  const r = await fetch('/api/viewer/state', {cache: 'no-store'});
++  let r;
++  try { r = await fetch('/api/viewer/state', {cache: 'no-store'}); } catch { r = null; }
++  if (!r || r.status === 404 || r.status === 503) {
++    // the cloud has no viewer in V1: say so plainly instead of looking broken
++    $('#title').textContent = 'روابط المشاهدة مش متاحة هنا';
++    $('#meta').textContent = 'دي نسخة ١٫١ ومكانها السيرفر المحلي. على السحابة بنشارك الفيديو نفسه، مش رابط مشاهدة.';
++    document.querySelector('#scenes').innerHTML = '';
++    return;
++  }
+   if (!r.ok) { $('#meta').textContent = 'الرابط ده مش شغال أو انتهت صلاحيته.'; return; }
+   const j = await r.json();
+   const tl = j.project.timeline;
+diff --git a/package.json b/package.json
+index c7cb602..16d3c47 100644
+--- a/package.json
++++ b/package.json
+@@ -10,7 +10,8 @@
+     "test": "node --test tests/*.test.mjs",
+     "editor": "node editor/server.mjs",
+     "test:cloud": "node --test cloud/test/cloud.test.mjs",
+-    "pretest": "node scripts/ensure-browser.mjs"
++    "pretest": "node scripts/ensure-browser.mjs",
++    "tts": "node scripts/tts.mjs"
+   },
+   "dependencies": {
+     "@modelcontextprotocol/sdk": "^1.32.2",
+diff --git a/scripts/tts.mjs b/scripts/tts.mjs
+new file mode 100644
+index 0000000..9464e26
+--- /dev/null
++++ b/scripts/tts.mjs
+@@ -0,0 +1,21 @@
++// Generate speech with Piper for one line of text, and print what was produced.
++//   node scripts/tts.mjs "أهلاً بكم" [out.wav]
++// Needs the engine (pip install piper-tts, GPL-3.0-or-later) and the voice model (CC BY 4.0);
++// see the Piper section of the README. Nothing large is stored in this repo.
++import {piperStatus, synthesize, licenceRecord, writeSidecar} from '../core/piper.mjs';
++
++const text = process.argv[2];
++const out = process.argv[3];
++const st = await piperStatus();
++if (!st.ok) {
++  console.error(JSON.stringify({ok: false, engine: st.engine, voice: st.voice}, null, 2));
++  process.exit(2);
++}
++try {
++  const r = await synthesize({text, outPath: out});
++  const side = writeSidecar(r, `${r.path}.licence.json`);
++  console.log(JSON.stringify({ok: true, file: r.path, licenceFile: side, ...licenceRecord(r)}, null, 2));
++} catch (e) {
++  console.error(JSON.stringify({ok: false, code: e.code, message: e.message, detail: e.detail}, null, 2));
++  process.exit(1);
++}
+diff --git a/tests/mcp.test.mjs b/tests/mcp.test.mjs
+index d61396e..413de26 100644
+--- a/tests/mcp.test.mjs
++++ b/tests/mcp.test.mjs
+@@ -193,12 +193,13 @@ test('wires are refused with the reason instead of pretending to connect', async
+ 
+ test('nodes_types reports what this build can execute, not what the plan wishes', async () => {
+   const r = await call('nodes_types', {});
+-  assert.equal(r.nodeTypes.length, 15);
++  assert.equal(r.nodeTypes.length, 16);
+   const byId = Object.fromEntries(r.nodeTypes.map((n) => [n.id, n.status]));
+   assert.equal(byId['text-on-scene'], 'tested');
+   assert.equal(byId['render-video'], 'tested');
+   assert.equal(byId['script-to-scenes'], 'planned');
+-  assert.equal(r.summary.shipped, 15);
++  assert.equal(byId['tts-piper'], 'implemented', 'the Piper node is real code with tests, not a plan entry');
++  assert.equal(r.summary.shipped, 16);
+   assert.match(r.summary.note, /registered/);
+ });
+ 
+diff --git a/tests/piper.test.mjs b/tests/piper.test.mjs
+new file mode 100644
+index 0000000..f57e7a6
+--- /dev/null
++++ b/tests/piper.test.mjs
+@@ -0,0 +1,158 @@
++// The Piper node: refusals are specific, the checksum is real, and the audio is a real WAV whose
++// duration comes from the file. These tests use a fake engine and a fake voice, so they run with
++// no Piper installed; the real engine runs only when RMCP_PIPER_REAL=1.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {VOICES, EXCLUDED_VOICES, PiperError, engineStatus, licenceRecord, piperStatus, synthesize, voiceStatus, wavInfo, writeSidecar} from '../core/piper.mjs';
++
++const dir = mkdtempSync(join(tmpdir(), 'piper-test-'));
++
++// a tiny valid 16-bit mono WAV: 0.5 s at 22050 Hz
++function wav(seconds = 0.5, rate = 22050) {
++  const samples = Math.round(seconds * rate);
++  const data = Buffer.alloc(samples * 2);
++  for (let i = 0; i < samples; i++) data.writeInt16LE(Math.round(Math.sin(i / 10) * 8000), i * 2);
++  const h = Buffer.alloc(44);
++  h.write('RIFF', 0, 'ascii'); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8, 'ascii');
++  h.write('fmt ', 12, 'ascii'); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
++  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
++  h.write('data', 36, 'ascii'); h.writeUInt32LE(data.length, 40);
++  return Buffer.concat([h, data]);
++}
++
++// a fake engine: reads stdin, writes a WAV to --output_file, or fails when the text says "FAIL"
++const fakeEngine = (() => {
++  const p = join(dir, 'fake-piper');
++  writeFileSync(p, `#!/usr/bin/env node
++const fs = require('node:fs');
++const args = process.argv.slice(2);
++const out = args[args.indexOf('--output_file') + 1];
++let text = '';
++process.stdin.on('data', (d) => { text += d; });
++process.stdin.on('end', () => {
++  if (text.includes('FAIL')) { process.stderr.write('boom'); process.exit(3); }
++  if (args.includes('--version')) { process.stdout.write('1.8.0'); return; }
++  fs.writeFileSync(out, Buffer.from(process.env.FAKE_WAV_HEX, 'hex'));
++});
++`);
++  chmodSync(p, 0o755);
++  return p;
++})();
++
++const fakeVoice = (modelBytes) => {
++  const name = `voice-${createHash('sha256').update(modelBytes).digest('hex').slice(0, 8)}.onnx`;
++  const model = join(dir, name);
++  writeFileSync(model, modelBytes);
++  writeFileSync(join(dir, `${name}.json`), '{}');
++  return {voices: {'fake-voice': {file: name, config: `${name}.json`, sha256: createHash('sha256').update(modelBytes).digest('hex'), bytes: modelBytes.length, lang: 'ar', label: 'fake', licence: 'CC BY 4.0', attribution: 'fake voice (CC BY 4.0) · Piper (GPL-3.0-or-later)', minEngine: '1.5.0', url: ''}}, model};
++};
++
++process.env.RMCP_PIPER_BIN = fakeEngine;
++process.env.FAKE_WAV_HEX = wav(0.5).toString('hex');
++process.env.RMCP_PIPER_MODEL_DIR = dir;
++
++test('with nothing installed the refusals name what is missing', async () => {
++  const saved = process.env.RMCP_PIPER_BIN;
++  delete process.env.RMCP_PIPER_BIN;
++  process.env.RMCP_PIPER_PYTHON = join(dir, 'no-python-here');
++  const engine = await engineStatus();
++  assert.equal(engine.ok, false);
++  assert.equal(engine.code, 'PIPER_ENGINE_MISSING');
++  assert.match(engine.message, /pip install piper-tts/);
++  const voice = voiceStatus('ar_JO-clartts-medium', {'ar_JO-clartts-medium': {...VOICES['ar_JO-clartts-medium'], file: 'absent.onnx'}});
++  assert.equal(voice.code, 'PIPER_MODEL_MISSING');
++  await assert.rejects(synthesize({text: 'مرحبا'}), (e) => e instanceof PiperError && e.code === 'PIPER_MODEL_MISSING');
++  process.env.RMCP_PIPER_BIN = saved;
++});
++
++test('the voice checksum is checked before anything runs', () => {
++  const model = join(dir, 'bad.onnx');
++  writeFileSync(model, Buffer.from('not the real model'));
++  writeFileSync(join(dir, 'bad.onnx.json'), '{}');
++  const voices = {'ar_JO-clartts-medium': {...VOICES['ar_JO-clartts-medium'], file: 'bad.onnx', config: 'bad.onnx.json'}};
++  const v = voiceStatus('ar_JO-clartts-medium', voices);
++  assert.equal(v.ok, false);
++  assert.equal(v.code, 'PIPER_MODEL_BAD_SHA');
++  assert.equal(v.expected, VOICES['ar_JO-clartts-medium'].sha256);
++  assert.match(v.message, /download it again/);
++});
++
++test('a voice without its config file is refused as incomplete', () => {
++  const name = 'lonely.onnx';
++  writeFileSync(join(dir, name), Buffer.from('model with no json beside it'));
++  const voices = {'ar_JO-clartts-medium': {...VOICES['ar_JO-clartts-medium'], file: name, config: `${name}.json`}};
++  const v = voiceStatus('ar_JO-clartts-medium', voices);
++  assert.equal(v.code, 'PIPER_MODEL_INCOMPLETE');
++  assert.match(v.missing, /\.json$/);
++});
++
++test('text guards: empty, too long, unknown voice', async () => {
++  await assert.rejects(synthesize({text: '   '}), (e) => e.code === 'PIPER_TEXT_EMPTY');
++  await assert.rejects(synthesize({text: 'ا'.repeat(2001)}), (e) => e.code === 'PIPER_TEXT_TOO_LONG');
++  await assert.rejects(synthesize({text: 'مرحبا', voiceId: 'nope'}), (e) => e.code === 'PIPER_VOICE_UNKNOWN');
++  assert.ok(EXCLUDED_VOICES['ar_JO-kareem-low'], 'the excluded voices carry a reason');
++});
++
++test('a real WAV comes back with its duration read from the file, and a licence record', async () => {
++  const {voices} = fakeVoice(Buffer.from('model bytes for the success path'));
++  const r = await synthesize({text: 'أهلاً بكم في مونتاج', voiceId: 'fake-voice', voices, outPath: join(dir, 'ok.wav')});
++  assert.equal(r.bytes, 44 + 22050);
++  assert.equal(r.durationSec, 0.5);
++  assert.equal(r.sampleRate, 22050);
++  assert.equal(r.channels, 1);
++  assert.equal(r.voice.licence, 'CC BY 4.0');
++  assert.match(r.attribution, /CC BY 4\.0/);
++  assert.equal(r.engine.kind, 'binary');
++  const rec = licenceRecord(r);
++  assert.equal(rec.engineLicence, 'GPL-3.0-or-later');
++  assert.equal(rec.voice, 'fake-voice');
++  assert.equal(rec.audioSha256, r.sha256);
++  assert.equal(rec.textSha256, createHash('sha256').update(r.text).digest('hex'));
++  const side = writeSidecar(r, join(dir, 'ok.json'));
++  assert.ok(existsSync(side));
++  assert.equal(JSON.parse(readFileSync(side, 'utf8')).voiceLicence, 'CC BY 4.0');
++});
++
++test('an engine failure is reported with its output, and leaves no half-written file', async () => {
++  const {voices} = fakeVoice(Buffer.from('model for the failure path'));
++  const out = join(dir, 'fail.wav');
++  await assert.rejects(synthesize({text: 'FAIL please', voiceId: 'fake-voice', voices, outPath: out}), (e) => {
++    assert.equal(e.code, 'PIPER_FAILED');
++    assert.match(e.detail, /boom/);
++    return true;
++  });
++  assert.equal(existsSync(out), false);
++});
++
++test('a file that is not a WAV is refused, not passed on', () => {
++  assert.throws(() => wavInfo(Buffer.from('RIFF....WAVEnot-really')), (e) => e.code === 'PIPER_BAD_WAV');
++  assert.throws(() => wavInfo(Buffer.alloc(10)), (e) => e.code === 'PIPER_BAD_WAV');
++});
++
++test('status lists the shipped voice with its licence and the excluded ones with a reason', async () => {
++  const st = await piperStatus();
++  assert.equal(st.engine.ok, true);
++  assert.ok(st.voices.some((v) => v.id === 'ar_JO-clartts-medium' && v.licence === 'CC BY 4.0'));
++  assert.equal(Object.keys(st.excluded).length, 2);
++  assert.match(st.note, /GPL-3\.0-or-later/);
++});
++
++test('the real engine, when this machine has one (RMCP_PIPER_REAL=1)', {skip: process.env.RMCP_PIPER_REAL !== '1'}, async () => {
++  // point at the machine's real engine and model: RMCP_PIPER_REAL_PYTHON, RMCP_PIPER_REAL_MODEL
++  delete process.env.RMCP_PIPER_BIN;
++  if (process.env.RMCP_PIPER_REAL_PYTHON) process.env.RMCP_PIPER_PYTHON = process.env.RMCP_PIPER_REAL_PYTHON;
++  if (process.env.RMCP_PIPER_REAL_MODEL) {
++    copyFileSync(process.env.RMCP_PIPER_REAL_MODEL, join(dir, 'ar_JO-clartts-medium.onnx'));
++    copyFileSync(`${process.env.RMCP_PIPER_REAL_MODEL}.json`, join(dir, 'ar_JO-clartts-medium.onnx.json'));
++  }
++  const st = await piperStatus();
++  assert.ok(st.ok, JSON.stringify(st));
++  const r = await synthesize({text: 'أهلاً بكم في مونتاج، ده اختبار حقيقي للصوت.', outPath: join(dir, 'real.wav')});
++  assert.ok(r.durationSec > 1 && r.durationSec < 15, `duration ${r.durationSec}`);
++  assert.equal(r.sampleRate, 22050);
++  assert.match(r.engine.version, /1\./);
++});
