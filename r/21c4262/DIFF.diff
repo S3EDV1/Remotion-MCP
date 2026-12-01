@@ -1,0 +1,183 @@
+diff --git a/README.md b/README.md
+index 5b39a7e..9ffd8ea 100644
+--- a/README.md
++++ b/README.md
+@@ -168,5 +168,12 @@ engine is a Python package installed at runtime and the voice is a model file do
+   `PIPER_MODEL_INCOMPLETE` (the `.json` beside the model is required), `PIPER_MODEL_BAD_SHA`,
+   `PIPER_TEXT_EMPTY`, `PIPER_TEXT_TOO_LONG`, `PIPER_FAILED`.
+ 
++**Licensing, plainly.** This repo does not distribute Piper. The engine is installed at runtime and runs as
++a separate process, which is how a GPL program is used without the MIT project becoming GPL. The voice is
++CC BY 4.0: credit the voice, the ClArTTS dataset (https://www.clartts.com/) and the licence
++(https://creativecommons.org/licenses/by/4.0/), which `npm run tts` records in the sidecar next to the WAV.
++Whether audio generated from a model trained on recordings can be used commercially is not settled by
++either licence; the Piper project says as much. This is a description of the licences, not legal advice.
++
+ The node is registered as `tts-piper` with status `implemented`: the audio it produces is real, but no
+ render consumes it yet, so it is not `tested`.
+diff --git a/core/piper.mjs b/core/piper.mjs
+index 797cb4f..6cd1146 100644
+--- a/core/piper.mjs
++++ b/core/piper.mjs
+@@ -24,15 +24,22 @@ export const VOICES = {
+     lang: 'ar',
+     label: 'العربية (فصحى)',
+     licence: 'CC BY 4.0',
+-    attribution: 'Voice: ar_JO-clartts-medium (CC BY 4.0) · Engine: Piper (GPL-3.0-or-later)',
++    licenceUrl: 'https://creativecommons.org/licenses/by/4.0/',
++    dataset: {name: 'ClArTTS', url: 'https://www.clartts.com/'},
++    attribution: 'Voice: ar_JO-clartts-medium, trained on the ClArTTS dataset (https://www.clartts.com/), CC BY 4.0 · Engine: Piper (GPL-3.0-or-later)',
+     minEngine: '1.5.0',
+     url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/clartts/medium/ar_JO-clartts-medium.onnx',
++    cardUrl: 'https://huggingface.co/rhasspy/piper-voices/raw/main/ar/ar_JO/clartts/medium/MODEL_CARD',
+   },
+ };
+ // Named so the registry and the UI never offer a voice that has not been checked.
++// Checked against each voice's own MODEL_CARD on 1 Dec 2026, not assumed:
++//   kareem: dataset https://github.com/AliMokhammad/arabicttstrain/ with "License: See URL" (no stated
++//   licence), finetuned from the lessac voice. Nothing states what a redistribution may do, so it is
++//   not offered. clartts: dataset https://www.clartts.com/, "Attribution 4.0 International", offered.
+ export const EXCLUDED_VOICES = {
+-  'ar_JO-kareem-low': 'no licence of its own; trained on a base that does not allow redistributing the voice',
+-  'ar_JO-kareem-medium': 'no licence of its own; trained on a base that does not allow redistributing the voice',
++  'ar_JO-kareem-low': 'its MODEL_CARD names a dataset licensed only as "See URL" and says it is finetuned from the lessac voice; no stated licence for the voice, so it is not offered',
++  'ar_JO-kareem-medium': 'its MODEL_CARD names a dataset licensed only as "See URL" and says it is finetuned from the lessac voice; no stated licence for the voice, so it is not offered',
+ };
+ 
+ const dataDir = () => process.env.RMCP_DATA_DIR || join(homedir(), '.remotion-mcp');
+@@ -108,7 +115,7 @@ export function voiceStatus(voiceId = 'ar_JO-clartts-medium', voices = VOICES) {
+   if (sha !== v.sha256) {
+     return {id: voiceId, ok: false, code: 'PIPER_MODEL_BAD_SHA', path, bytes, sha256: sha, expected: v.sha256, message: 'the voice model file does not match its checksum; delete it and download it again', licence: v.licence};
+   }
+-  return {id: voiceId, ok: true, path, bytes, sha256: sha, licence: v.licence, attribution: v.attribution, label: v.label, minEngine: v.minEngine};
++  return {id: voiceId, ok: true, path, bytes, sha256: sha, licence: v.licence, licenceUrl: v.licenceUrl || null, dataset: v.dataset || null, attribution: v.attribution, label: v.label, minEngine: v.minEngine, card: existsSync(join(modelDir(), 'MODEL_CARD')) ? join(modelDir(), 'MODEL_CARD') : null};
+ }
+ 
+ export async function engineStatus() {
+@@ -166,13 +173,36 @@ export async function synthesize({text, voiceId = 'ar_JO-clartts-medium', speed
+     durationSec: info.durationSec,
+     sampleRate: info.sampleRate,
+     channels: info.channels,
+-    voice: {id: voice.id, label: voice.label, licence: voice.licence, sha256: voice.sha256},
++    voice: {id: voice.id, label: voice.label, licence: voice.licence, licenceUrl: voice.licenceUrl || null, dataset: voice.dataset || null, sha256: voice.sha256},
+     engine: {kind: engine.kind, version: engine.version},
+     attribution: voice.attribution,
+     text: clean,
+   };
+ }
+ 
++// ---- download a voice at runtime: the model, its config, and the voice's MODEL_CARD, kept beside it
++export async function downloadVoice({voiceId = 'ar_JO-clartts-medium', dir = modelDir(), fetchImpl = fetch, voices = VOICES} = {}) {
++  const v = voices[voiceId];
++  if (!v) throw new PiperError('PIPER_VOICE_UNKNOWN', `unknown voice ${voiceId}`);
++  mkdirSync(dir, {recursive: true});
++  const get = async (url, dest) => {
++    const r = await fetchImpl(url);
++    if (!r.ok) throw new PiperError('PIPER_DOWNLOAD_FAILED', `could not download ${url} (${r.status})`, {status: r.status});
++    const buf = Buffer.from(await r.arrayBuffer());
++    writeFileSync(dest, buf);
++    return buf;
++  };
++  const model = join(dir, v.file);
++  const buf = await get(v.url, model);
++  if (buf.length !== v.bytes || createHash('sha256').update(buf).digest('hex') !== v.sha256) {
++    try { unlinkSync(model); } catch { /* nothing to remove */ }
++    throw new PiperError('PIPER_MODEL_BAD_SHA', 'the downloaded voice does not match its recorded size and checksum; it was removed');
++  }
++  await get(`${v.url}.json`, join(dir, v.config));
++  if (v.cardUrl) await get(v.cardUrl, join(dir, 'MODEL_CARD'));
++  return {ok: true, dir, model, config: join(dir, v.config), card: v.cardUrl ? join(dir, 'MODEL_CARD') : null, bytes: buf.length, sha256: v.sha256};
++}
++
+ // ---- the licence record that travels with generated audio
+ export function licenceRecord(result) {
+   return {
+@@ -182,6 +212,8 @@ export function licenceRecord(result) {
+     engine: 'Piper',
+     engineLicence: 'GPL-3.0-or-later',
+     engineVersion: result.engine.version,
++    licenceUrl: result.voice.licenceUrl || null,
++    dataset: result.voice.dataset || null,
+     attribution: result.attribution,
+     textSha256: createHash('sha256').update(result.text).digest('hex'),
+     audioSha256: result.sha256,
+diff --git a/tests/piper.test.mjs b/tests/piper.test.mjs
+index f57e7a6..d6dbe7d 100644
+--- a/tests/piper.test.mjs
++++ b/tests/piper.test.mjs
+@@ -7,7 +7,8 @@ import {createHash} from 'node:crypto';
+ import {chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+ import {tmpdir} from 'node:os';
+ import {join} from 'node:path';
+-import {VOICES, EXCLUDED_VOICES, PiperError, engineStatus, licenceRecord, piperStatus, synthesize, voiceStatus, wavInfo, writeSidecar} from '../core/piper.mjs';
++import {createServer} from 'node:http';
++import {VOICES, EXCLUDED_VOICES, PiperError, downloadVoice, engineStatus, licenceRecord, piperStatus, synthesize, voiceStatus, wavInfo, writeSidecar} from '../core/piper.mjs';
+ 
+ const dir = mkdtempSync(join(tmpdir(), 'piper-test-'));
+ 
+@@ -48,7 +49,7 @@ const fakeVoice = (modelBytes) => {
+   const model = join(dir, name);
+   writeFileSync(model, modelBytes);
+   writeFileSync(join(dir, `${name}.json`), '{}');
+-  return {voices: {'fake-voice': {file: name, config: `${name}.json`, sha256: createHash('sha256').update(modelBytes).digest('hex'), bytes: modelBytes.length, lang: 'ar', label: 'fake', licence: 'CC BY 4.0', attribution: 'fake voice (CC BY 4.0) · Piper (GPL-3.0-or-later)', minEngine: '1.5.0', url: ''}}, model};
++  return {voices: {'fake-voice': {file: name, config: `${name}.json`, dataset: {name: 'FakeSet', url: 'https://example.test/fakeset'}, licenceUrl: 'https://creativecommons.org/licenses/by/4.0/', sha256: createHash('sha256').update(modelBytes).digest('hex'), bytes: modelBytes.length, lang: 'ar', label: 'fake', licence: 'CC BY 4.0', attribution: 'fake voice (CC BY 4.0) · Piper (GPL-3.0-or-later)', minEngine: '1.5.0', url: ''}}, model};
+ };
+ 
+ process.env.RMCP_PIPER_BIN = fakeEngine;
+@@ -109,6 +110,9 @@ test('a real WAV comes back with its duration read from the file, and a licence
+   assert.equal(r.engine.kind, 'binary');
+   const rec = licenceRecord(r);
+   assert.equal(rec.engineLicence, 'GPL-3.0-or-later');
++  assert.equal(rec.dataset.url, 'https://example.test/fakeset', 'the sidecar names the dataset');
++  assert.equal(rec.licenceUrl, 'https://creativecommons.org/licenses/by/4.0/', 'and the licence url');
++  assert.match(rec.attribution, /fake voice/);
+   assert.equal(rec.voice, 'fake-voice');
+   assert.equal(rec.audioSha256, r.sha256);
+   assert.equal(rec.textSha256, createHash('sha256').update(r.text).digest('hex'));
+@@ -156,3 +160,46 @@ test('the real engine, when this machine has one (RMCP_PIPER_REAL=1)', {skip: pr
+   assert.equal(r.sampleRate, 22050);
+   assert.match(r.engine.version, /1\./);
+ });
++
++test('the shipped attribution credits the dataset, not just the licence', () => {
++  const v = VOICES['ar_JO-clartts-medium'];
++  assert.match(v.attribution, /ClArTTS dataset/);
++  assert.match(v.attribution, /https:\/\/www\.clartts\.com\//);
++  assert.match(v.attribution, /CC BY 4\.0/);
++  assert.match(v.attribution, /GPL-3\.0-or-later/);
++  assert.equal(v.licenceUrl, 'https://creativecommons.org/licenses/by/4.0/');
++  assert.match(v.cardUrl, /MODEL_CARD$/);
++  assert.match(EXCLUDED_VOICES['ar_JO-kareem-medium'], /See URL/);
++  assert.match(EXCLUDED_VOICES['ar_JO-kareem-medium'], /lessac/);
++});
++
++test('downloadVoice fetches the model, its config and the MODEL_CARD, and checks the checksum', async () => {
++  const modelBytes = Buffer.from('a stand-in model for the download test');
++  const sha = createHash('sha256').update(modelBytes).digest('hex');
++  const served = new Map([
++    ['/model', modelBytes],
++    ['/model.json', Buffer.from('{}')],
++    ['/MODEL_CARD', Buffer.from('# Model card for the test voice')],
++  ]);
++  const srv = createServer((req, res) => {
++    const b = served.get(req.url);
++    if (!b) { res.writeHead(404); return res.end(); }
++    res.end(b);
++  });
++  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
++  srv.unref();
++  const base = `http://127.0.0.1:${srv.address().port}`;
++  const voices = {'test-voice': {file: 'test.onnx', config: 'test.onnx.json', bytes: modelBytes.length, sha256: sha, licence: 'CC BY 4.0', licenceUrl: 'https://creativecommons.org/licenses/by/4.0/', dataset: {name: 'D', url: 'https://example.test/'}, attribution: 'a', minEngine: '1.5.0', url: `${base}/model`, cardUrl: `${base}/MODEL_CARD`}};
++  const out = join(dir, 'dl');
++  const r = await downloadVoice({voiceId: 'test-voice', dir: out, voices});
++  assert.equal(r.ok, true);
++  assert.ok(existsSync(join(out, 'test.onnx')));
++  assert.ok(existsSync(join(out, 'test.onnx.json')));
++  assert.ok(existsSync(join(out, 'MODEL_CARD')), 'the model card is kept next to the voice');
++  assert.equal(readFileSync(join(out, 'MODEL_CARD'), 'utf8'), '# Model card for the test voice');
++  const badVoices = {'test-voice': {...voices['test-voice'], sha256: 'f'.repeat(64)}};
++  await assert.rejects(downloadVoice({voiceId: 'test-voice', dir: join(dir, 'dl2'), voices: badVoices}), (e) => e.code === 'PIPER_MODEL_BAD_SHA');
++  assert.equal(existsSync(join(dir, 'dl2', 'test.onnx')), false);
++  srv.closeAllConnections?.();
++  srv.close();
++});
