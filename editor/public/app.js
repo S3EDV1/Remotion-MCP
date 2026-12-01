@@ -34,6 +34,7 @@ const S = {
   tl: blankTimeline(),
   sel: 0,
   scrub: 0,
+  benchTab: 'scene',
   ratio: '9x16',
   worker: {alive: false},
   tasks: [],
@@ -103,10 +104,20 @@ function strip() {
     ${[0, 72, 144, 216, 288].map((a) => `<rect x="35" y="14" width="10" height="16" rx="4" class="reel-win" transform="rotate(${a} 40 40)"/>`).join('')}
     <circle cx="40" cy="40" r="7" class="reel-hub"/>
   </svg>`;
+  const running = S.tasks.some((t) => t.state === 'running');
+  const edge = () => `<div class="edge-wrap" aria-hidden="true">
+    <svg class="edge ${running ? 'flow' : ''}" viewBox="0 0 40 40" width="40" height="40">
+      <path class="edge-line" d="M2 20 C14 20, 26 20, 38 20"/>
+      <path class="edge-tip" d="M32 15 L38 20 L32 25"/>
+    </svg>
+  </div>`;
   const cells = S.tl.scenes.map((sc, i) => `
+    ${i ? edge() : ''}
     <div class="cell-wrap">
       ${holeRow(132)}
       <div class="frame-cell ${i === S.sel ? 'sel' : ''}" data-scene="${i}">
+        <span class="port pin"></span><span class="port pout"></span>
+        <span class="nlamp ${sc.text || (sc.items || []).length ? 'ok' : ''}"></span>
         <span class="fno">${String(i + 1).padStart(2, '0')}</span>
         <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
         <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
@@ -197,9 +208,27 @@ function gate() {
 function bench() {
   const sc = S.tl.scenes[S.sel];
   const seg = RATIOS.map((r) => `<button class="${S.ratio === r ? 'on' : ''}" data-ratio="${r}">${RATIO_LABEL[r]}</button>`).join('');
-  const sceneEditor = sc ? `
+  const tab = S.benchTab || 'scene';
+  const TABS = [['scene', 'المشهد'], ['project', 'المشروع'], ['export', 'التصدير'], ['log', 'السجل'], ['json', 'المخرجات']];
+  const tabs = TABS.map(([k, l]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('');
+
+  const projectPanel = `
     <div class="plate">
-      <h3>المشهد ${String(S.sel + 1).padStart(2, '0')}</h3>
+      <h3>المشروع</h3>
+      <div class="field"><label>الاسم</label><input type="text" value="${esc(S.tl.meta.title)}" data-meta="title" maxlength="120"></div>
+      <div class="row">
+        <div class="field"><label>إطارات/ثانية</label><input type="number" min="1" max="60" step="1" value="${S.tl.meta.fps}" data-meta="fps"></div>
+        <div class="field"><label>الاتجاه</label><select data-meta="dir"><option value="rtl" ${S.tl.meta.dir !== 'ltr' ? 'selected' : ''}>يمين لشمال</option><option value="ltr" ${S.tl.meta.dir === 'ltr' ? 'selected' : ''}>شمال ليمين</option></select></div>
+      </div>
+      <div class="row">
+        <button class="btn ghost small" data-act="save">احفظ المشروع</button>
+        <button class="btn ghost small" data-act="new">مشروع جديد</button>
+      </div>
+    </div>`;
+
+  const scenePanel = sc ? `
+    <div class="plate">
+      <h3>المشهد ${String(S.sel + 1).padStart(2, '0')} <span class="nodeid">NODE · S${String(S.sel + 1).padStart(2, '0')}</span></h3>
       <div class="field"><label>النوع</label>
         <select data-field="type">${Object.entries(SCENE_TYPES).map(([k, v]) => `<option value="${k}" ${sc.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
       </div>
@@ -215,29 +244,30 @@ function bench() {
         <button class="btn ghost small" data-act="dup-scene">كرّر المشهد</button>
         <button class="btn ghost small" data-act="del-scene">احذف المشهد</button>
       </div>
-    </div>` : '';
-  return `
-  <div class="bench">
-    <div class="plate">
-      <h3>المشروع</h3>
-      <div class="field"><label>الاسم</label><input type="text" value="${esc(S.tl.meta.title)}" data-meta="title" maxlength="120"></div>
-      <div class="row">
-        <div class="field"><label>إطارات/ثانية</label><input type="number" min="1" max="60" step="1" value="${S.tl.meta.fps}" data-meta="fps"></div>
-        <div class="field"><label>الاتجاه</label><select data-meta="dir"><option value="rtl" selected>يمين لشمال</option><option value="ltr" ${S.tl.meta.dir === 'ltr' ? 'selected' : ''}>شمال ليمين</option></select></div>
-      </div>
-      <div class="row">
-        <button class="btn ghost small" data-act="save">احفظ المشروع</button>
-        <button class="btn ghost small" data-act="new">مشروع جديد</button>
-      </div>
-    </div>
-    ${sceneEditor}
+    </div>` : '<div class="plate"><h3>المشهد</h3><p style="font-size:12px;color:var(--bone-dim)">مفيش مشاهد.</p></div>';
+
+  const exportPanel = `
     <div class="plate">
       <h3>التصدير</h3>
       <div class="field"><label>المقاس</label><div class="seg">${seg}</div></div>
       <button class="btn" data-act="export">ولّد الفيديو</button>
       ${S.worker.alive ? '' : '<p style="font-size:12px;color:var(--bone-dim);margin-top:8px">العامل مش شغال دلوقتي. أول ما تدوس توليد هنحاول نشغّله على الجهاز ده؛ لو مقدرناش هنقولك بصراحة ومش هنعمل مهمة وهمية.</p>'}
-    </div>
-  </div>`;
+    </div>`;
+
+  const logPanel = `
+    <div class="plate logplate">
+      <h3>سجل التشغيل</h3>
+      ${S.tasks.length ? S.tasks.slice(0, 6).map((t) => `<div class="logrow"><span class="nlamp ${t.state === 'done' ? 'ok' : t.state === 'running' ? 'run' : t.state === 'failed' ? 'bad' : ''}"></span><span class="logt">${esc(t.projectName || t.id)}</span><span class="logs">${STATE_AR[t.state] || t.state}</span></div>`).join('') : '<div class="logrow empty">مفيش تشغيل لسه — أول تصدير هيظهر هنا.</div>'}
+    </div>`;
+
+  const jsonPanel = `
+    <div class="plate">
+      <h3>مخرجات المشهد المحدد <span class="json-tag">JSON</span></h3>
+      <pre class="jsonbox" dir="ltr">${esc(JSON.stringify(S.tl.scenes[S.sel] || {}, null, 2))}</pre>
+    </div>`;
+
+  const panel = tab === 'project' ? projectPanel : tab === 'export' ? exportPanel : tab === 'log' ? logPanel : tab === 'json' ? jsonPanel : scenePanel;
+  return `<div class="bench"><div class="tabs">${tabs}</div>${panel}</div>`;
 }
 
 // ---------- ribbons ----------
@@ -322,6 +352,8 @@ document.addEventListener('click', async (e) => {
   if (cell) { S.sel = Number(cell.dataset.scene); const t0 = S.tl.scenes.slice(0, S.sel).reduce((a, s) => a + (Number(s.durationSec) || 0), 0); S.scrub = t0; render(); return; }
   const ratioBtn = e.target.closest('[data-ratio]');
   if (ratioBtn) { S.ratio = ratioBtn.dataset.ratio; render(); return; }
+  const tabBtn = e.target.closest('[data-tab]');
+  if (tabBtn) { S.benchTab = tabBtn.dataset.tab; render(); return; }
   const openBtn = e.target.closest('[data-open]');
   if (openBtn) {
     const {body} = await api(`/api/projects/${openBtn.dataset.open}`);
