@@ -281,6 +281,8 @@ const routes = {
   'POST /api/logout': (req) => ({__cookie: sessionCookie(req, '', 0), ok: true}),
   'GET /api/session': (req) => ({ok: true, auth: AUTH_MODE, signedIn: authed(req)}),
   'GET /api/state': () => ({
+    // capability flag: this server has the MCP layer, the cloud Worker does not
+    mcp: true,
     worker: workerInfo(),
     projects: listProjects(),
     tasks: listTasks({limit: 30}).map(taskPublic),

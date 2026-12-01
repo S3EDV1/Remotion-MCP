@@ -509,7 +509,9 @@ export default {
     // The signed runner callback has its own HMAC check and never uses the gate.
     if (path === '/api/render-callback' && method === 'POST') return renderCallback(request, env);
 
-    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), mode: renderMode(env), caps: publicLimits(env)});
+    // mcp: false is a capability flag, not a failure: this Worker has no MCP surface yet,
+    // so the editor shows "not available on this host" instead of a broken tool list.
+    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), mode: renderMode(env), caps: publicLimits(env), mcp: false});
     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
     if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);

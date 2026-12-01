@@ -49,6 +49,9 @@ const api = async (path, opts, method = 'POST') => {
   try { r = await fetch(base + path, init); }
   catch (e) { return {status: 0, body: {ok: false, error: {code: 'NETWORK', message: String(e?.message || e)}}}; }
   const j = await r.json().catch(() => ({}));
+  // 401 on the local server means the session expired: one toast, then the login page.
+  // In cloud mode a 401 is a wrong deployment password, not an expired session.
+  if (r.status === 401 && !cloudOn()) sessionExpired();
   return {status: r.status, body: j};
 };
 
@@ -93,9 +96,12 @@ const S = {
   setup: null,
   blobs: {},
   tools: {loading: false, err: null, data: null, q: '', kind: 'all', open: {}},
+  menu: false,
+  session: null,
+  mcp: null,
 };
 
-window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; render(); });
+window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; S.menu = false; render(); });
 
 // A cloud run is shown as a task so the run log keeps one shape in both modes.
 // Nothing is invented: a run without video bytes in R2 has no video here.
@@ -118,9 +124,11 @@ async function refreshState() {
     if (r.body.ok) S.tasks = (r.body.runs || []).map(runToTask);
     S.health = h.body?.ok ? h.body : {ok: false, gate: null};
     S.worker = {alive: Boolean(h.body?.ok), cloud: true, pid: null};
+    S.mcp = h.body?.mcp === true;
     return;
   }
   const {body} = await api('/api/state');
+  if (body.mcp !== undefined) S.mcp = body.mcp === true;
   if (body.worker) S.worker = body.worker;
   if (body.tasks) S.tasks = body.tasks;
   if (body.projects) S.projects = body.projects;
@@ -152,6 +160,47 @@ const sceneAt = (t) => {
 const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const frames = () => Math.round(totalSec() * (S.tl.meta.fps || 30));
 
+// ---------- toast + session ----------
+// The toast lives on <body>, not inside #app, so a re-render never eats it.
+let toastT = 0;
+function showToast(text) {
+  let el = document.getElementById('toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast';
+    el.className = 'toast';
+    el.setAttribute('role', 'status');
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+let leaving = false;
+function sessionExpired() {
+  if (leaving) return;
+  leaving = true;
+  showToast(L('m.session'));
+  setTimeout(() => { location.href = '/login.html'; }, 1400);
+}
+
+async function loadSession() {
+  const {body} = await api('/api/session');
+  S.session = body?.ok ? body : null;
+  render();
+}
+// The logout button only exists where a session exists: open mode has none to end.
+const canLogout = () => Boolean(S.session) && S.session.auth !== 'open';
+
+async function doLogout() {
+  S.menu = false;
+  render();
+  await api('/api/logout', {});
+  location.href = '/login.html';
+}
+
 // ---------- shell: top bar + bottom tabs ----------
 function topBar() {
   const w = S.worker;
@@ -163,7 +212,15 @@ function topBar() {
   const lampTxt = cloud
     ? (cloudOk ? (busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
     : (w.alive ? (busy ? t('lamp.worker.busy') : t('lamp.worker.on')) : t('lamp.worker.off'));
-  return `<header class="top"><h1>${t('app.name')}</h1><span class="s">${lampTxt}</span><span class="${lampCls}" role="img" aria-label="${lampTxt}"></span></header>`;
+  const menu = S.menu
+    ? `<div class="menu" id="appMenu" role="menu">
+        <a class="mi" role="menuitem" href="#/settings">${t('settings.tools')}</a>
+        ${canLogout() ? `<button class="mi" role="menuitem" data-act="logout">${t('menu.logout')}</button>` : ''}
+      </div>`
+    : '';
+  return `<header class="top"><h1>${t('app.name')}</h1><span class="s">${lampTxt}</span><span class="${lampCls}" role="img" aria-label="${lampTxt}"></span>
+    <button class="morebtn" id="more" aria-haspopup="menu" aria-expanded="${S.menu ? 'true' : 'false'}" aria-label="${t('menu.more')}" title="${t('menu.more')}">...</button>
+    ${menu}</header>`;
 }
 function bottomTabs() {
   const r = S.route;
@@ -543,9 +600,11 @@ function toolMatches(tool) {
 function toolCard(tool) {
   const open = Boolean(S.tools.open[tool.name]);
   const inputs = tool.inputs || [];
-  const capLine = tool.countsTowardCap
-    ? L('tools.capOn', {n: S.tools.data?.caps?.render ?? '—'})
-    : L('tools.capOff');
+  // The number comes from the server's own caps, never typed in here.
+  const caps = S.tools.data?.caps || {};
+  const capLine = tool.cap === 'render' ? L('tools.cap.render', {n: caps.render ?? '—'})
+    : tool.cap === 'write' ? L('tools.cap.write', {n: caps.write ?? '—'})
+      : L('tools.cap.total', {n: caps.total ?? '—'});
   return `
   <div class="tcard ${open ? 'open' : ''}">
     <button class="thit" data-tool="${esc(tool.name)}" aria-expanded="${open ? 'true' : 'false'}">
@@ -599,7 +658,9 @@ function toolsPanel() {
   const st = S.tools;
   const chips = [['all', L('tools.all')], ['read', L('tools.read')], ['write', L('tools.write')], ['run', L('tools.run')], ['destructive', L('tools.destructive')]]
     .map(([k, l]) => `<button class="tchipbtn${st.kind === k ? ' on' : ''}" data-tfilter="${k}">${l}</button>`).join('');
-  const body = st.err
+  const body = S.mcp === false
+    ? `<p class="hint">${L('tools.unavailable')}</p>`
+    : st.err
     ? `<div class="banner err">${esc(st.err)}</div><button class="btn ghost small" data-act="tools-retry">${L('tools.retry')}</button>`
     : st.data
       ? `<div class="tsearch"><input type="search" data-input="toolsq" value="${esc(st.q)}" placeholder="${esc(L('tools.search'))}" aria-label="${esc(L('tools.search'))}"></div>
@@ -612,6 +673,7 @@ function toolsPanel() {
       <h3>${L('settings.tools')} <span class="nodechip">MCP · <span id="toolCount">${st.data ? st.data.counters.total : '—'}</span></span></h3>
       <p class="hint">${L('settings.tools.note')}</p>
       ${body}
+      ${S.mcp === false || st.err ? '' : `<p class="hint">${L('tools.cap.note')}</p>`}
     </div>`;
 }
 
@@ -640,7 +702,12 @@ function settingsPage() {
       ${body}
       ${cloudOn() ? `<button class="btn ghost small" data-act="reload-setup">${t('btn.reload')}</button>` : ''}
       <p class="hint">${t('settings.checklist.note')}</p>
-    </div>${toolsPanel()}</div>`;
+    </div>${toolsPanel()}
+    ${canLogout() ? `<div class="plate">
+      <h3>${t('menu.logout')}</h3>
+      <p class="hint">${t('settings.logout.note')}</p>
+      <button class="btn ghost small" data-act="logout">${t('menu.logout')}</button>
+    </div>` : ''}</div>`;
 }
 
 // ---------- render & events ----------
@@ -652,13 +719,15 @@ function render() {
   if ((S.route === '/settings' || S.route === '/setup') && cloudOn() && !S.setup) loadSetup();
   if (S.route === '/settings' || S.route === '/setup') {
     paintTools();
-    if (!S.tools.data && !S.tools.err) loadTools();
+    if (!S.tools.data && !S.tools.err && S.mcp !== false) loadTools();
   }
 }
 
 function mutate(fn) { fn(); S.dirty = true; render(); }
 
 document.addEventListener('click', async (e) => {
+  if (e.target.closest('#more')) { S.menu = !S.menu; render(); return; }
+  if (S.menu && !e.target.closest('#appMenu')) { S.menu = false; render(); }
   const cell = e.target.closest('[data-scene]');
   if (cell) { S.sel = Number(cell.dataset.scene); const t0 = S.tl.scenes.slice(0, S.sel).reduce((a, s) => a + (Number(s.durationSec) || 0), 0); S.scrub = t0; render(); return; }
   const ratioBtn = e.target.closest('[data-ratio]');
@@ -719,6 +788,7 @@ document.addEventListener('click', async (e) => {
   }
   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
   if (act === 'tools-retry') { await loadTools(true); return; }
+  if (act === 'logout') { await doLogout(); return; }
   if (act === 'add-scene') mutate(() => {
     const n = S.tl.scenes.length + 1;
     S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: L('m.sceneN', {n})});
@@ -863,7 +933,10 @@ document.addEventListener('input', (e) => {
   }
   else sc[f] = e.target.value;
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && S.menu) { S.menu = false; render(); }
+});
 // re-render text-heavy views without losing focus mid-typing
 document.addEventListener('change', () => render());
 
-(async () => { await refreshState(); render(); })();
+(async () => { await refreshState(); await loadSession(); render(); })();

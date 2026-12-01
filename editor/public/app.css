@@ -7,6 +7,16 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
 .latin{font-family:var(--mono)}
 .spacer{flex:1}
 
+/* shell: the "..." menu, its items, and the toast */
+.top{position:relative}
+.morebtn{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;font-size:15px;cursor:pointer}
+.morebtn:hover{background:var(--panel)}
+.menu{position:absolute;inset-block-start:calc(100% + 4px);inset-inline-end:var(--size-3);z-index:20;min-inline-size:210px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-card);padding:var(--size-1);display:grid;gap:2px}
+.mi{display:flex;align-items:center;inline-size:100%;min-block-size:var(--tap);padding:0 var(--size-3);border:0;border-radius:10px;background:transparent;color:var(--bone);font-size:14px;font-weight:600;text-align:start;text-decoration:none;cursor:pointer}
+.mi:hover{background:var(--panel-2)}
+.toast{position:fixed;inset-inline-start:50%;inset-block-end:calc(var(--tap) + 44px);transform:translateX(-50%) translateY(10px);z-index:60;max-inline-size:min(90%,420px);padding:10px 16px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:13px;opacity:0;pointer-events:none;transition:opacity var(--fast) var(--ease-out-3),transform var(--fast) var(--ease-out-3)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
 /* cards and plates share the node card look */
 .plate,.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);padding:var(--size-3);display:grid;gap:var(--size-2);min-inline-size:0}
 .card.runnode{display:flex;align-items:center;gap:var(--size-3);flex-wrap:wrap}

@@ -81,7 +81,8 @@ test('settings tool list: server-driven, no clipping at 390 and 360, every contr
     const rec = api.tools.find((t) => t.name === first);
     assert.ok(opened.text.includes(rec.effect), 'the detail shows the server effect line');
     assert.ok(opened.text.includes(rec.scope), 'the detail shows the scope the tool needs');
-    if (rec.countsTowardCap) assert.ok(opened.text.includes(String(api.caps.render)), 'a capped tool shows the open-mode cap');
+    const capN = rec.cap === 'render' ? api.caps.render : rec.cap === 'write' ? api.caps.write : api.caps.total;
+    assert.ok(opened.text.includes(String(capN)), `a ${rec.cap}-class tool shows that cap's number from the server`);
 
     // the search box narrows the same server list
     await page.evaluate(() => {

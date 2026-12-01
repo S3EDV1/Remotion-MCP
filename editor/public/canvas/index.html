@@ -165,7 +165,16 @@ return{x:LTR()?0:310,y:56,w:Math.max(200,stage.clientWidth-310-(inspOpen?336:0))
 function applyView(){layer.style.transform='translate3d('+panX+'px,'+panY+'px,0) scale('+zoom+')';layer.classList.toggle('compact',zoom<.5);$('#zoom').textContent=Math.round(zoom*100)+'%';drawMini()}
 function fit(pad){pad=pad===undefined?44:pad;const b=bounds(),c=content();
 let z=Math.min((c.w-pad*2)/b.w,(c.h-pad*2)/b.h);
-if(mobile()){zoom=Math.min(1.5,Math.max(.55,(stage.clientWidth-24)/220));panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=Math.max(c.y+8,c.y+(c.h-b.h*zoom)/2-b.y*zoom);applyView();return}
+if(mobile()){
+  // fit on a phone means fit in both directions: the width sets the usual zoom, and a
+  // chain taller than the content box zooms out further, so nothing sits under the
+  // "01 /05" pill or the bottom strip
+  const zw=Math.max(.55,(stage.clientWidth-24)/220);
+  const zh=Math.max(.35,(c.h-16)/b.h);
+  zoom=Math.min(1.5,zw,zh);
+  panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;
+  panY=Math.max(c.y+8,c.y+(c.h-b.h*zoom)/2-b.y*zoom);
+  applyView();return}
 zoom=Math.min(1.6,Math.max(.35,z));
 panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=c.y+(c.h-b.h*zoom)/2-b.y*zoom;applyView()}
 function toGraph(cx,cy){const r=stage.getBoundingClientRect();return{x:(cx-r.left-panX)/zoom,y:(cy-r.top-panY)/zoom}}
@@ -371,6 +380,15 @@ const lampEl=$('#mcplamp'),toastEl=$('#toast');
 function setLamp(s){lampEl.className=s||''}
 function showToast(t){toastEl.textContent=t;toastEl.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('show'),2600)}
 let toastT=0;
+// Any 401 from the server means the session is gone: one toast, then the login page.
+// Wrapping fetch here covers every call this page makes, including the ones inside
+// the MCP sheet, without touching each call site.
+const rawFetch=window.fetch.bind(window);
+window.fetch=async(...a)=>{
+  const r=await rawFetch(...a);
+  if(r.status===401){showToast(T('m.session','انتهت الجلسة. سجّل الدخول تاني.'));setTimeout(()=>{location.href='/login.html'},1400)}
+  return r;
+};
 function openMcp(b){$('#mcpsheet').classList.toggle('open',b);document.body.classList.toggle('sheetopen',b);if(b){loadMcp()}}
 function fitCfg(){const c=$('#mcpcfg');if(!c)return;c.style.height='auto';c.style.height=Math.min(220,c.scrollHeight)+'px'}
 function mcpDone(msg,warn){const d=$('#mcpdone');if(!d)return;d.textContent=msg;d.classList.toggle('warn',!!warn);d.style.display=''}

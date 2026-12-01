@@ -632,6 +632,19 @@ tool({
 // ---- protocol
 const KIND_SCOPE = {read: 'read', write: 'write', render: 'run', output: 'output'};
 
+// Which daily counter a tool moves. callTool and toolRegistry both read this, so
+// what the tool list says and what the server enforces cannot drift apart:
+//   render  -> the render cap
+//   write   -> the write cap (every write tool, destructive or not)
+//   total   -> read and output tools: only the overall daily limit
+export function capClass(t) {
+  if (t.kind === 'render') return 'render';
+  if (t.kind === 'read' || t.kind === 'output') return 'total';
+  return 'write';
+}
+// consume() calls the overall-only counter 'read'; capClass names it 'total'.
+const consumeKind = (c) => (c === 'total' ? 'read' : c);
+
 
 // What each tool touches and does, in one short line. Rendered by the editor's tools list.
 // Every registry tool must have an entry here (tests/mcp-tools.test.mjs fails otherwise).
@@ -683,7 +696,7 @@ export function toolRegistry() {
       name: t.name, title: t.title, description: t.description, kind: t.kind,
       destructive: !!t.destructive, scope: KIND_SCOPE[t.kind] || 'read',
       touches: t.touches || [], effect: t.effect || '',
-      countsTowardCap: t.kind === 'render' || t.kind === 'output',
+      cap: capClass(t),
       inputs: Object.entries(props).map(([k, v]) => ({name: k, type: Array.isArray(v.type) ? v.type.join('|') : (v.type || 'any'), required: req.has(k), description: v.description || ''})),
     };
   });
@@ -708,7 +721,7 @@ function rpcError(id, code, message, data) {
   return {jsonrpc: '2.0', id: id ?? null, error: {code, message, ...(data ? {data} : {})}};
 }
 
-async function callTool(name, args, ctx) {
+export async function callTool(name, args, ctx) {
   const t = T.find((x) => x.name === name);
   if (!t) return {isError: true, body: {ok: false, error: {code: 'TOOL_NOT_FOUND', message: `no tool named ${name}`}}};
   // A Bearer token carries scopes, and they are enforced here: read, write, run, output.
@@ -724,8 +737,7 @@ async function callTool(name, args, ctx) {
       }}};
     }
   }
-  const kind = t.kind === 'render' ? 'render' : t.kind === 'read' || t.kind === 'output' ? 'read' : 'write';
-  const cap = consume(ctx.scope, kind, ctx.caps || OPEN_CAPS);
+  const cap = consume(ctx.scope, consumeKind(capClass(t)), ctx.caps || OPEN_CAPS);
   if (!cap.ok) return {isError: true, body: {ok: false, error: {code: cap.code, message: cap.message, limit: cap.limit, used: cap.used}}};
   const started = Date.now();
   try {
