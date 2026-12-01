@@ -1,0 +1,28 @@
+{
+  "url": "https://montaj-mockups.yassen3mk2004.workers.dev/node-canvas/",
+  "viewport": "1280x720",
+  "renderer": "SwiftShader software GL (sandbox) — NOT real hardware",
+  "frame_ms": {
+    "median": 16.7,
+    "p95": 83.3,
+    "max": 216.6,
+    "frames": 300
+  },
+  "max_frame_after_2s": 583.3,
+  "js_ms_per_frame": "JS 0.07 ms",
+  "governor": {
+    "median": 116.69999999999982,
+    "half": true,
+    "lowQ": true
+  },
+  "canvas": {
+    "w": 1280,
+    "h": 720,
+    "mp": 0.92,
+    "dpr": 1,
+    "scale": 1
+  },
+  "draw_calls_per_frame": 1,
+  "poster_engaged": true,
+  "measured_at": "2026-12-01T05:32:55.307Z"
+}
