@@ -1,0 +1,154 @@
+diff --git a/README.md b/README.md
+index e628266..87372f4 100644
+--- a/README.md
++++ b/README.md
+@@ -55,6 +55,13 @@ name, id and secret is yours. Free Cloudflare plan is enough to start.
+ Local dev: copy `cloud/.dev.vars.example` to `cloud/.dev.vars`, run `npx wrangler dev`.
+ Tests (no Cloudflare account needed): `npm run test:cloud`.
+ 
++**The editor on the Worker.** `cloud/wrangler.toml` bundles `editor/public` as static assets and the
++Worker serves it, so the editor and the API share one origin: the session cookie is first-party
++(`SameSite=Strict`), no CORS, no CSRF token. Pages are gated; the login page and the static files
++are not (they hold no data). In that deployment there is no cloud URL to type: the editor asks
++`/api/health`, sees the Worker's answer, and uses its own origin. If you deploy the API alone,
++opening the Worker URL says the editor is not bundled and how to add it.
++
+ **Access:** there are no accounts or login. One shared password: set `APP_PASSWORD` and
+ every API call must send it in the `x-app-password` header. Leave it unset and the API refuses
+ everything unless you set `ALLOW_OPEN=true` to run open on purpose.
+diff --git a/cloud/src/index.mjs b/cloud/src/index.mjs
+index 0fc6215..f57870d 100644
+--- a/cloud/src/index.mjs
++++ b/cloud/src/index.mjs
+@@ -556,6 +556,23 @@ export default {
+ 
+     // The one and only access check. Closed unless APP_PASSWORD or ALLOW_OPEN=true is set:
+     // a Worker that was deployed without either answers nothing, instead of everything.
++    // The editor UI is served from this same origin, so the session cookie is first-party and
++    // SameSite=Strict works with no CORS and no CSRF tokens. Pages are gated; the assets they
++    // load are not (they hold no data). Anything that is not /api is a static file.
++    if (!path.startsWith('/api/')) {
++      if (!env.ASSETS) return bad('this deployment serves the API only: bundle the editor by adding the [assets] directory to wrangler.toml', 404);
++      const isPage = (request.method === 'GET' || request.method === 'HEAD')
++        && (path === '/' || path === '/index.html' || path.endsWith('.html') || !/\.[a-z0-9]+$/i.test(path));
++      if (isPage && gateMode(env) === 'password') {
++        const who = await authenticate(request, env, url);
++        if (!who.ok && path !== '/login.html') {
++          return env.ASSETS.fetch(new Request(new URL('/login.html', url), {method: 'GET', headers: request.headers}));
++        }
++      }
++      if (isPage && gateMode(env) === 'closed') return bad('this deployment has no access gate: set APP_PASSWORD', 503, {code: 'GATE_REQUIRED'});
++      return env.ASSETS.fetch(request);
++    }
++
+     if (path.startsWith('/api/')) {
+       if (gateMode(env) === 'closed') return bad('this deployment has no access gate: set APP_PASSWORD (recommended), or ALLOW_OPEN=true to run open on purpose', 503, {code: 'GATE_REQUIRED'});
+       // sign in: the password is checked here and never stored; the browser gets a session cookie
+diff --git a/cloud/test/cloud.test.mjs b/cloud/test/cloud.test.mjs
+index bdb4f4e..f3696c7 100644
+--- a/cloud/test/cloud.test.mjs
++++ b/cloud/test/cloud.test.mjs
+@@ -654,3 +654,47 @@ test('setup says to run the schema update when the database is missing runner_he
+   const h = await (await call(env, '/api/health')).json();
+   assert.equal(h.runner.online, false);
+ });
++
++// ---- the Worker serves the editor UI from its own origin
++const fakeAssets = () => {
++  const seen = [];
++  return {
++    seen,
++    fetch: async (req) => {
++      const u = new URL(req.url);
++      seen.push(u.pathname);
++      return new Response(`static:${u.pathname}`, {status: 200, headers: {'content-type': 'text/html'}});
++    },
++  };
++};
++
++test('the Worker serves the editor, sends a signed-out visitor to the login page, and leaves assets open', async () => {
++  const env = {...pwEnv(), ASSETS: fakeAssets()};
++  const page = await call(env, '/');
++  assert.equal(page.status, 200);
++  assert.match(await page.text(), /static:\/login\.html/, 'a signed-out page request gets the login page');
++  assert.ok(env.ASSETS.seen.includes('/login.html'));
++  const login = await call(env, '/login.html');
++  assert.equal(login.status, 200, 'the login page itself is always served');
++  const asset = await call(env, '/app.js');
++  assert.equal(asset.status, 200, 'assets are not gated: they hold no data');
++  const cookie = cookieOf(await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}}));
++  const signedIn = await call(env, '/', {cookie});
++  assert.match(await signedIn.text(), /static:\//, 'signed in: the real page is served');
++  assert.ok(!env.ASSETS.seen.slice(-1)[0].includes('login'), `signed in serves the page itself (${env.ASSETS.seen.slice(-1)[0]})`);
++  assert.equal((await call(env, '/api/projects')).status, 401);
++  assert.equal((await call(env, '/api/projects', {cookie})).status, 200);
++});
++
++test('a closed gate refuses pages too; a deployment with no bundled editor says how to add one', async () => {
++  const closed = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'c', ASSETS: fakeAssets()};
++  const r = await call(closed, '/');
++  assert.equal(r.status, 503);
++  assert.equal((await r.json()).code, 'GATE_REQUIRED');
++  const noAssets = pwEnv();
++  const n = await call(noAssets, '/');
++  assert.equal(n.status, 404);
++  assert.match((await n.json()).error, /\[assets\]/);
++  const openEnv = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'c', ALLOW_OPEN: 'true', ASSETS: fakeAssets()};
++  assert.equal((await call(openEnv, '/')).status, 200, 'open mode serves the editor');
++});
+diff --git a/cloud/wrangler.toml b/cloud/wrangler.toml
+index da04942..af4977f 100644
+--- a/cloud/wrangler.toml
++++ b/cloud/wrangler.toml
+@@ -13,6 +13,12 @@ database_id = "REPLACE_WITH_YOUR_D1_ID"
+ binding = "BUCKET"
+ bucket_name = "remotion-mcp"
+ 
++# The editor UI is served by this Worker, same origin, so the session cookie is first-party.
++# `wrangler deploy` uploads the files in this directory as static assets.
++[assets]
++directory = "../editor/public"
++binding = "ASSETS"
++
+ [vars]
+ # Plain config (not secret). Your own render repo, not ours.
+ RENDER_REPO = "YOUR_GITHUB_USER/YOUR_RENDER_REPO"
+diff --git a/editor/public/app.js b/editor/public/app.js
+index 9c2a971..8001454 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -27,7 +27,11 @@ function loadCloud() {
+ function saveCloud(cfg) {
+   try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
+ }
+-const cloudOn = () => Boolean(S.cloud.url);
++// Served by a Worker: the API is on this very origin, so there is no URL to configure and no
++// password to type (the session cookie does it). Detected from the health answer, which only the
++// Worker shapes this way (`mcp: false` plus a render `mode`).
++const sameOriginWorker = () => Boolean(S.host?.worker);
++const cloudOn = () => Boolean(S.cloud.url) || sameOriginWorker();
+ // the host is what a person recognises; the full url belongs in Settings, not in a banner
+ const hostOf = (u) => { try { return new URL(u).host; } catch { return String(u || ''); } };
+ // What the Worker says about the runner on the owner's machine: 'na' when this deployment does not
+@@ -53,7 +57,7 @@ const fmtWhen = (iso) => {
+ };
+ 
+ const api = async (path, opts, method = 'POST') => {
+-  const base = cloudOn() ? S.cloud.url : '';
++  const base = sameOriginWorker() ? '' : cloudOn() ? S.cloud.url : '';
+   const headers = {};
+   if (cloudOn() && S.cloud.password) headers['x-app-password'] = S.cloud.password;
+   const init = opts
+@@ -1111,4 +1115,11 @@ document.addEventListener('keydown', (e) => {
+ // re-render text-heavy views without losing focus mid-typing
+ document.addEventListener('change', () => render());
+ 
+-(async () => { await refreshState(); await loadSession(); render(); })();
++async function probeHost() {
++  try {
++    const r = await fetch('/api/health', {headers: {accept: 'application/json'}});
++    const j = await r.json();
++    if (j && j.ok && j.mcp === false && typeof j.mode === 'string') S.host = {worker: true, gate: j.gateMode || null};
++  } catch { /* no same-origin API: the local server path */ }
++}
++(async () => { await probeHost(); await refreshState(); await loadSession(); render(); })();
