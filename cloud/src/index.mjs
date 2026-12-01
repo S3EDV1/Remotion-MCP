@@ -452,7 +452,7 @@ async function cancelRun(env, id) {
   const run = await env.DB.prepare('SELECT id, status, video_key FROM runs WHERE id = ?').bind(id).first();
   if (!run) return bad('run not found', 404);
   if (!ACTIVE_STATUSES.includes(run.status)) return bad(`this run is ${run.status}: only a queued, dispatched or running run can be cancelled`, 409, {code: 'BAD_STATE'});
-  const upd = await env.DB.prepare(`UPDATE runs SET status='failed', error_code='CANCELLED', error_message=?, updated_at=? WHERE id=? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')})`)
+  const upd = await env.DB.prepare(`UPDATE runs SET status='failed', error_code='CANCELLED', error_message=?, video_key=NULL, bytes=NULL, updated_at=? WHERE id=? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')})`)
     .bind('cancelled by the owner', now(), id, ...ACTIVE_STATUSES).run();
   if (!changed(upd)) return bad('the run changed state before the cancel landed', 409, {code: 'BAD_STATE'});
   if (run.video_key && env.BUCKET?.delete) await env.BUCKET.delete(run.video_key);

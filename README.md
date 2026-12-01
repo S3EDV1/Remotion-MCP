@@ -20,7 +20,7 @@ Public repo: never commit secrets.
 
 ## Quick start
 
-    npm install
+    npm ci                                            # required first; a bare clone without it fails some tests
     npm test                                          # foundation tests
     node scripts/worker.mjs &                         # start the render worker
     node scripts/task.mjs submit --project timelines/instinct-ar.json --ratio 9x16
@@ -119,3 +119,9 @@ same run. Whatever starts it, the runner verifies the snapshot hash before rende
 through the same signed callbacks.
 
 **Database choice:** this project uses Cloudflare D1. Another SQLite-style database such as Turso could work as a replacement, but that would be a code change and is not supported today.
+
+## Cancel and stale runs
+
+Cancelling or reaping a run only marks it failed in the database. It does not cancel the
+GitHub Actions job (the workflow run id is never stored): the job keeps running and its
+upload is rejected because the run is no longer in flight.

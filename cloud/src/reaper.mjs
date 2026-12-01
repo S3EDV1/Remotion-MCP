@@ -7,7 +7,7 @@ export async function reapStale(env, {activeMinutes = 45, queuedMinutes = 120, n
 
   const stale = new Date(now.getTime() - activeMinutes * 60000).toISOString();
   const running = await env.DB.prepare(
-    `SELECT id, status FROM runs WHERE status IN ('dispatched','running') AND created_at < ? LIMIT 100`,
+    `SELECT id, status FROM runs WHERE status IN ('dispatched','running') AND updated_at < ? LIMIT 100`,
   ).bind(stale).all();
   for (const row of running.results || []) {
     const upd = await env.DB.prepare(

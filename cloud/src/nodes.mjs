@@ -71,7 +71,29 @@ export const NODES = [
   },
 ];
 
+// The 15 V1 pipeline nodes (flat kebab-case ids). `implementedBy` names the shipped
+// node ids that back a pipeline node today; a node with none is planned, not shipped.
+const P = (id, purpose, implementedBy = []) => ({id, purpose, implementedBy, status: implementedBy.length ? 'shipped' : 'planned'});
+export const PIPELINE = [
+  P('topic-input', 'Take a one-line topic that starts a video.'),
+  P('script-input', 'Take or paste the full script text.'),
+  P('upload-asset', 'Upload an image or audio file to the asset store.'),
+  P('script-to-scenes', 'Split a script into scenes (title, text, outro).', ['scene.title', 'scene.text', 'scene.outro']),
+  P('template-picker', 'Choose the look and layout of each scene.', ['scene.title', 'scene.text', 'scene.outro']),
+  P('brand-palette', 'Set colours and fonts used across scenes.'),
+  P('text-on-scene', 'Place and style the text of a scene.', ['scene.title', 'scene.text', 'scene.outro']),
+  P('image-slot', 'Put an uploaded still image into a scene.', ['image.still']),
+  P('arabic-typography-fixer', 'Make Arabic text render right to left with joined letters.'),
+  P('audio-upload', 'Attach an uploaded audio track.', ['audio.track']),
+  P('captions-from-script', 'Build timed captions from the script.'),
+  P('timeline-validator', 'Check the timeline against the rules before a run.'),
+  P('preflight-check', 'Check assets, limits and settings before dispatch.'),
+  P('render-video', 'Dispatch the render and track its progress.'),
+  P('download-artifacts', 'Fetch the finished video file.'),
+];
+
 export const registry = () => ({
+  pipeline: PIPELINE,
   contract: NODE_CONTRACT,
   v1Target: 15,
   shipped: NODES.length,

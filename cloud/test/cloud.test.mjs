@@ -400,3 +400,34 @@ test('dispatch body carries exactly the inputs render.yml declares', async () =>
   assert.equal(seen[0].body.inputs.ratio, '16x9');
   assert.match(seen[0].body.inputs.run_id, /^run-/);
 });
+
+test('reaper uses updated_at: an old run with a recent progress update is not reaped', async () => {
+  const env = mkEnv();
+  const live = await seedRun(env, 'running', {ageMs: 60 * 60 * 1000});
+  await env.DB.prepare('UPDATE runs SET updated_at = ? WHERE id = ?').bind(new Date().toISOString(), live.id).run();
+  const out = await reapStale(env, {activeMinutes: 45, queuedMinutes: 120});
+  assert.deepEqual(out.failed, []);
+});
+
+test('cancel clears video_key and bytes with the status change', async () => {
+  const env = mkEnv();
+  const live = await seedRun(env, 'running');
+  await env.BUCKET.put(`videos/${live.id}.mp4`, new Uint8Array([1]), {});
+  await env.DB.prepare('UPDATE runs SET video_key = ?, bytes = 1 WHERE id = ?').bind(`videos/${live.id}.mp4`, live.id).run();
+  await call(env, `/api/runs/${live.id}/cancel`, {method: 'POST'});
+  const r = (await (await call(env, `/api/runs/${live.id}`)).json()).run;
+  assert.equal(r.video_key, null);
+  assert.equal(r.bytes, null);
+  assert.equal(env.BUCKET._m.has(`videos/${live.id}.mp4`), false);
+});
+
+test('node registry lists the 15 flat pipeline ids and counts only tested nodes as shipped', async () => {
+  const env = mkEnv();
+  const cookie = await login(env);
+  const n = await (await call(env, '/api/nodes', {cookie})).json();
+  assert.equal(n.pipeline.length, 15);
+  assert.ok(n.pipeline.every((p) => /^[a-z]+(-[a-z]+)*$/.test(p.id) && p.purpose));
+  assert.equal(n.shipped, 5);
+  assert.deepEqual(n.nodes.map((x) => x.id), ['scene.title', 'scene.text', 'scene.outro', 'image.still', 'audio.track']);
+  assert.equal(n.pipeline.filter((p) => p.status === 'shipped').length >= 1, true);
+});
