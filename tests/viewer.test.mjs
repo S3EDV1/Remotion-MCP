@@ -100,8 +100,6 @@ test('every write route answers 403 for a viewer, and the route table denies by 
   const writeRoutes = [
     ['POST', '/api/projects', {name: 'x', timeline: {}}],
     ['POST', '/api/render', {projectId}],
-    ['POST', '/api/login', {password: PW}],
-    ['POST', '/api/logout', {}],
     ['POST', '/api/mcp/token', {}],
     ['POST', '/api/mcp/token/revoke', {}],
     ['POST', '/api/mcp/open/enable', {}],
@@ -120,7 +118,13 @@ test('every write route answers 403 for a viewer, and the route table denies by 
   }
 
   // reads that are not on the allow list are refused too
-  for (const path of ['/api/state', '/api/projects', '/api/tasks', '/api/mcp', '/api/mcp/audit', '/api/viewer', '/api/session']) {
+  // signing in, out and the session question are deliberately open to a viewer cookie
+  for (const [m, path] of [['POST', '/api/login'], ['POST', '/api/logout'], ['GET', '/api/session']]) {
+    const r = await call(m, path, m === 'POST' ? {password: PW} : undefined);
+    assert.notEqual(r.status, 403, `${m} ${path} must not be refused for a viewer cookie`);
+  }
+
+  for (const path of ['/api/state', '/api/projects', '/api/tasks', '/api/mcp', '/api/mcp/audit', '/api/viewer']) {
     const r = await call('GET', path);
     assert.equal(r.status, 403, `GET ${path} must be 403 for a viewer, got ${r.status}`);
   }
@@ -175,4 +179,47 @@ test('the viewer daily cap stops the page with 429 once it is reached', async ()
   for (let i = 0; i < 3; i++) last = consumeViewerRequest(2);
   assert.equal(last.ok, false);
   assert.equal(last.code, 'VIEWER_CAP_REACHED');
+});
+
+// ---- verdict 3 fixes
+test('a browser holding a viewer cookie can still sign in, and the login body carries no cookie', async () => {
+  const made = await admin('/api/viewer/link', {method: 'POST', body: JSON.stringify({projectId})}).then((x) => x.json());
+  const open = await viewer(made.url);
+  const vcookie = (open.headers.get('set-cookie') || '').split(';')[0];
+
+  const session = await fetch(`${BASE}/api/session`, {headers: {cookie: vcookie}});
+  assert.equal(session.status, 200, '/api/session must not be refused for a viewer cookie');
+
+  const login = await fetch(`${BASE}/api/login`, {
+    method: 'POST', headers: {'content-type': 'application/json', cookie: vcookie}, body: JSON.stringify({password: PW}),
+  });
+  assert.equal(login.status, 200, 'a viewer cookie must not block signing in');
+  const body = await login.json();
+  assert.equal(body.ok, true);
+  const raw = JSON.stringify(body);
+  assert.ok(!raw.includes('mj_session'), 'the login body must never carry the session cookie');
+  assert.ok(!('__cookie' in body), 'the __cookie field must not leak into the JSON body');
+  const setCookie = login.headers.get('set-cookie') || '';
+  assert.match(setCookie, /mj_session=/);
+
+  const owner = (setCookie.split(';')[0]);
+  const state = await fetch(`${BASE}/api/state`, {headers: {cookie: `${owner}; ${vcookie}`}});
+  assert.equal(state.status, 200, 'signed in with a viewer cookie still present means owner access');
+
+  const logout = await fetch(`${BASE}/api/logout`, {method: 'POST', headers: {cookie: vcookie}});
+  assert.equal(logout.status, 200, 'sign out must not be refused for a viewer cookie');
+  assert.ok(!JSON.stringify(await logout.json()).includes('mj_session'));
+});
+
+test('a viewer link without a project id, or with an unknown one, is refused', async () => {
+  const none = await admin('/api/viewer/link', {method: 'POST', body: JSON.stringify({})});
+  assert.equal(none.status, 400);
+  assert.equal((await none.json()).error.code, 'PROJECT_REQUIRED');
+
+  const unknown = await admin('/api/viewer/link', {method: 'POST', body: JSON.stringify({projectId: 'p-does-not-exist'})});
+  assert.equal(unknown.status, 400);
+  assert.equal((await unknown.json()).error.code, 'PROJECT_NOT_FOUND');
+
+  const ok = await admin('/api/viewer/link', {method: 'POST', body: JSON.stringify({projectId})});
+  assert.equal(ok.status, 200);
 });

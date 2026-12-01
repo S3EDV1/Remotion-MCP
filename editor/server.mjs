@@ -348,8 +348,17 @@ const routes = {
   'GET /api/viewer': () => ({ok: true, viewer: viewerStatus(), cap: VIEWER_DAILY_CAP, usage: viewerUsage()}),
   'POST /api/viewer/link': async (req) => {
     const body = await readBody(req).catch(() => ({}));
+    // a link always names one project: there is no all-projects link unless someone
+    // asks for one, and then it would be its own decision
+    const projectId = body?.projectId;
+    if (!projectId || typeof projectId !== 'string') {
+      return [400, {ok: false, error: {code: 'PROJECT_REQUIRED', message: 'a viewer link needs a projectId; there is no all-projects link'}}];
+    }
+    if (!readProject(projectId)) {
+      return [400, {ok: false, error: {code: 'PROJECT_NOT_FOUND', message: `no project with id ${projectId}`}}];
+    }
     const ttlDays = body?.ttlDays != null ? Math.max(0, Number(body.ttlDays) || 0) : 0;
-    const {url, record} = createViewerLink({projectId: body?.projectId || null, ttlDays});
+    const {url, record} = createViewerLink({projectId, ttlDays});
     return {ok: true, url, pathShownOnce: 'this is the only time the link is shown; the server keeps only its hash', link: record, viewer: viewerStatus()};
   },
   'POST /api/viewer/revoke': () => ({ok: true, ...revokeViewer(), viewer: viewerStatus()}),
@@ -437,7 +446,10 @@ const server = createServer(async (req, res) => {
       // without a session. /api/viewer/state answers for both, so the same page works
       // whether the person opening the link happens to be signed in or not.
       const owner = authed(req);
-      if (vs && (path === '/api/viewer/state' || !owner)) {
+      // signing in, out and asking about the session must work even when the browser
+      // still holds a viewer cookie from a link it opened earlier
+      const sessionRoutes = ['/api/login', '/api/session', '/api/logout'];
+      if (vs && !sessionRoutes.includes(path) && (path === '/api/viewer/state' || !owner)) {
         if (!viewerRouteAllowed(req.method, path)) {
           return send(res, 403, {ok: false, error: {code: 'VIEWER_FORBIDDEN', message: 'this link is view only'}});
         }
@@ -499,7 +511,12 @@ const server = createServer(async (req, res) => {
     }
     if (routes[key]) {
       const out = await routes[key](req);
-      if (out && out.__cookie) return sendCookie(res, 200, out, out.__cookie);
+      if (out && out.__cookie) {
+        // the session travels in the Set-Cookie header only: the body must never carry
+        // it, or HttpOnly means nothing
+        const {__cookie, ...body} = out;
+        return sendCookie(res, 200, body, __cookie);
+      }
       if (out && out.__raw) {
         res.writeHead(out.code, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(out.headers || {})});
         return res.end(JSON.stringify(out.body));
