@@ -90,6 +90,10 @@ function consoleBar() {
       <a href="#/tasks" class="${on('/tasks')}">سجل المهام</a>
     </nav>
     <div class="spacer"></div>
+    <div class="pipeline" title="حالة خط الإنتاج">
+      ${[['FEED', S.tl.scenes.length > 0, false], ['GATE', true, false], ['ENCODE', busy, busy], ['TAKEUP', S.tasks.some((t) => t.state === 'done'), false]]
+        .map(([n, on, hot], i) => `${i ? '<span class="pconn"></span>' : ''}<span class="stn ${on ? 'on' : ''} ${hot ? 'busy' : ''}"><i></i>${n}</span>`).join('')}
+    </div>
     <div class="leds">
       <span class="led on"><i></i>PWR</span>
       <span class="led ${busy ? 'busy' : ''}"><i></i>WRK</span>
@@ -320,7 +324,8 @@ function editorPage() {
 
 function projectsPage() {
   const list = S.projects.length ? S.projects.map((p) => `
-    <div class="card">
+    <div class="card runnode">
+      <span class="nodechip">PRJ · ${esc(String(p.id).slice(-4))}</span>
       <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.scenes} مشاهد · آخر تعديل ${esc((p.updatedAt || '').slice(0, 16).replace('T', ' '))}</div></div>
       <button class="btn ghost small" data-open="${p.id}">افتح</button>
     </div>`).join('') : '<div class="card"><div class="grow">مفيش مشاريع محفوظة لسه. ابدأ من طاولة المونتاج واعمل احفظ.</div></div>';
@@ -331,8 +336,31 @@ const STATE_AR = {queued: 'في الانتظار', running: 'بيرندر', done
 function tasksPage() {
   const w = S.worker;
   const wtxt = w.alive ? `العامل شغال (pid ${w.pid})` : 'الرندر غير متصل: مفيش عامل شغال على الجهاز. شغّله بـ npm run worker، أو اعمل تصدير من المحرر وهو هيحاول يشغّله.';
-  const list = S.tasks.length ? S.tasks.map((t) => `
-    <div class="card">
+
+  const rows = S.tasks.slice(0, 8);
+  const maxDur = Math.max(1, ...rows.map((t) => t.renderSeconds || (t.state === 'running' ? Math.max(1, (t.progress || 0) / 100 * 8) : 1)));
+  const timeline = rows.length ? `
+    <div class="plate runstrip">
+      <h3>خط زمني للتشغيل <span class="json-tag">RUN LOG</span></h3>
+      <div class="rungrid">
+        ${rows.map((t) => {
+          const dur = t.renderSeconds != null ? t.renderSeconds : (t.state === 'running' ? Math.max(1, (t.progress || 0) / 100 * maxDur) : 1);
+          const wpc = Math.max(3, Math.min(100, (dur / maxDur) * 100));
+          const label = t.renderSeconds != null ? `${t.renderSeconds}ث` : (t.state === 'running' ? `${t.progress || 0}%` : '—');
+          return `<div class="runrow">
+            <span class="rl2">${esc((t.createdAt || '').slice(11, 19))}</span>
+            <span class="runbar-wrap"><i class="runbar ${t.state}" style="width:${wpc.toFixed(1)}%"></i></span>
+            <span class="rdur">${label}</span>
+            <span class="nlamp ${t.state === 'done' ? 'ok' : t.state === 'running' ? 'run' : t.state === 'failed' ? 'bad' : ''}"></span>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>` : '';
+
+  const list = S.tasks.length ? S.tasks.map((t, i) => `
+    ${i ? '<div class="vedge"><svg viewBox="0 0 20 26" width="20" height="26" aria-hidden="true"><path d="M10 0 V15"/><path d="M5 11 L10 17 L15 11"/></svg></div>' : ''}
+    <div class="card runnode ${t.state}">
+      <span class="nodechip">RUN · ${esc(String(t.id).slice(-4))}</span>
       <div class="grow">
         <div class="t">${esc(t.projectName || t.id)} <span class="badge ${t.state}">${STATE_AR[t.state] || t.state}</span></div>
         <div class="s">${t.id} · ${RATIO_LABEL[t.ratio] || t.ratio} · ${esc((t.createdAt || '').slice(11, 19))}${t.renderSeconds != null ? ` · رندر في ${t.renderSeconds}ث` : ''}${t.bytes ? ` · ${Math.round(t.bytes / 1024)} ك.ب` : ''}</div>
@@ -341,7 +369,8 @@ function tasksPage() {
       </div>
       ${t.videoUrl ? `<video class="player" controls preload="metadata" src="${t.videoUrl}"></video>` : ''}
     </div>`).join('') : '<div class="card"><div class="grow">مفيش مهام لسه.</div></div>';
-  return `<div class="page"><h2>سجل المهام</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${list}</div>`;
+
+  return `<div class="page"><h2>سجل المهام</h2><div class="banner ${w.alive ? 'okb' : 'note'}">${esc(wtxt)}</div>${timeline}<div class="runflow">${list}</div></div>`;
 }
 
 // ---------- render & events ----------
