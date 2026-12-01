@@ -1,0 +1,614 @@
+diff --git a/cloud/src/index.mjs b/cloud/src/index.mjs
+index d16ed9d..d7a202a 100644
+--- a/cloud/src/index.mjs
++++ b/cloud/src/index.mjs
+@@ -509,7 +509,9 @@ export default {
+     // The signed runner callback has its own HMAC check and never uses the gate.
+     if (path === '/api/render-callback' && method === 'POST') return renderCallback(request, env);
+ 
+-    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), mode: renderMode(env), caps: publicLimits(env)});
++    // mcp: false is a capability flag, not a failure: this Worker has no MCP surface yet,
++    // so the editor shows "not available on this host" instead of a broken tool list.
++    if (path === '/api/health') return json({ok: true, gate: Boolean(env.APP_PASSWORD), mode: renderMode(env), caps: publicLimits(env), mcp: false});
+     if (path === '/api/runner/snapshot' && method === 'GET') return runnerSnapshot(request, env, url);
+     if (path === '/api/runner/upload' && method === 'PUT') return runnerUpload(request, env, url);
+     if (path === '/api/runner/claim' && method === 'POST') return runnerClaim(request, env);
+diff --git a/core/mcp.mjs b/core/mcp.mjs
+index 689bb9f..4c6a8cb 100644
+--- a/core/mcp.mjs
++++ b/core/mcp.mjs
+@@ -632,6 +632,19 @@ tool({
+ // ---- protocol
+ const KIND_SCOPE = {read: 'read', write: 'write', render: 'run', output: 'output'};
+ 
++// Which daily counter a tool moves. callTool and toolRegistry both read this, so
++// what the tool list says and what the server enforces cannot drift apart:
++//   render  -> the render cap
++//   write   -> the write cap (every write tool, destructive or not)
++//   total   -> read and output tools: only the overall daily limit
++export function capClass(t) {
++  if (t.kind === 'render') return 'render';
++  if (t.kind === 'read' || t.kind === 'output') return 'total';
++  return 'write';
++}
++// consume() calls the overall-only counter 'read'; capClass names it 'total'.
++const consumeKind = (c) => (c === 'total' ? 'read' : c);
++
+ 
+ // What each tool touches and does, in one short line. Rendered by the editor's tools list.
+ // Every registry tool must have an entry here (tests/mcp-tools.test.mjs fails otherwise).
+@@ -683,7 +696,7 @@ export function toolRegistry() {
+       name: t.name, title: t.title, description: t.description, kind: t.kind,
+       destructive: !!t.destructive, scope: KIND_SCOPE[t.kind] || 'read',
+       touches: t.touches || [], effect: t.effect || '',
+-      countsTowardCap: t.kind === 'render' || t.kind === 'output',
++      cap: capClass(t),
+       inputs: Object.entries(props).map(([k, v]) => ({name: k, type: Array.isArray(v.type) ? v.type.join('|') : (v.type || 'any'), required: req.has(k), description: v.description || ''})),
+     };
+   });
+@@ -708,7 +721,7 @@ function rpcError(id, code, message, data) {
+   return {jsonrpc: '2.0', id: id ?? null, error: {code, message, ...(data ? {data} : {})}};
+ }
+ 
+-async function callTool(name, args, ctx) {
++export async function callTool(name, args, ctx) {
+   const t = T.find((x) => x.name === name);
+   if (!t) return {isError: true, body: {ok: false, error: {code: 'TOOL_NOT_FOUND', message: `no tool named ${name}`}}};
+   // A Bearer token carries scopes, and they are enforced here: read, write, run, output.
+@@ -724,8 +737,7 @@ async function callTool(name, args, ctx) {
+       }}};
+     }
+   }
+-  const kind = t.kind === 'render' ? 'render' : t.kind === 'read' || t.kind === 'output' ? 'read' : 'write';
+-  const cap = consume(ctx.scope, kind, ctx.caps || OPEN_CAPS);
++  const cap = consume(ctx.scope, consumeKind(capClass(t)), ctx.caps || OPEN_CAPS);
+   if (!cap.ok) return {isError: true, body: {ok: false, error: {code: cap.code, message: cap.message, limit: cap.limit, used: cap.used}}};
+   const started = Date.now();
+   try {
+diff --git a/editor/public/app.css b/editor/public/app.css
+index d02c308..381e69d 100644
+--- a/editor/public/app.css
++++ b/editor/public/app.css
+@@ -7,6 +7,16 @@ h3{font-size:var(--font-size-1);font-weight:var(--font-weight-7);display:flex;al
+ .latin{font-family:var(--mono)}
+ .spacer{flex:1}
+ 
++/* shell: the "..." menu, its items, and the toast */
++.top{position:relative}
++.morebtn{flex:none;inline-size:var(--tap);min-block-size:var(--tap);border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-weight:700;font-size:15px;cursor:pointer}
++.morebtn:hover{background:var(--panel)}
++.menu{position:absolute;inset-block-start:calc(100% + 4px);inset-inline-end:var(--size-3);z-index:20;min-inline-size:210px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-card);padding:var(--size-1);display:grid;gap:2px}
++.mi{display:flex;align-items:center;inline-size:100%;min-block-size:var(--tap);padding:0 var(--size-3);border:0;border-radius:10px;background:transparent;color:var(--bone);font-size:14px;font-weight:600;text-align:start;text-decoration:none;cursor:pointer}
++.mi:hover{background:var(--panel-2)}
++.toast{position:fixed;inset-inline-start:50%;inset-block-end:calc(var(--tap) + 44px);transform:translateX(-50%) translateY(10px);z-index:60;max-inline-size:min(90%,420px);padding:10px 16px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:13px;opacity:0;pointer-events:none;transition:opacity var(--fast) var(--ease-out-3),transform var(--fast) var(--ease-out-3)}
++.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
++
+ /* cards and plates share the node card look */
+ .plate,.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);padding:var(--size-3);display:grid;gap:var(--size-2);min-inline-size:0}
+ .card.runnode{display:flex;align-items:center;gap:var(--size-3);flex-wrap:wrap}
+diff --git a/editor/public/app.js b/editor/public/app.js
+index f390a5d..93945d7 100644
+--- a/editor/public/app.js
++++ b/editor/public/app.js
+@@ -49,6 +49,9 @@ const api = async (path, opts, method = 'POST') => {
+   try { r = await fetch(base + path, init); }
+   catch (e) { return {status: 0, body: {ok: false, error: {code: 'NETWORK', message: String(e?.message || e)}}}; }
+   const j = await r.json().catch(() => ({}));
++  // 401 on the local server means the session expired: one toast, then the login page.
++  // In cloud mode a 401 is a wrong deployment password, not an expired session.
++  if (r.status === 401 && !cloudOn()) sessionExpired();
+   return {status: r.status, body: j};
+ };
+ 
+@@ -93,9 +96,12 @@ const S = {
+   setup: null,
+   blobs: {},
+   tools: {loading: false, err: null, data: null, q: '', kind: 'all', open: {}},
++  menu: false,
++  session: null,
++  mcp: null,
+ };
+ 
+-window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; render(); });
++window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; S.menu = false; render(); });
+ 
+ // A cloud run is shown as a task so the run log keeps one shape in both modes.
+ // Nothing is invented: a run without video bytes in R2 has no video here.
+@@ -118,9 +124,11 @@ async function refreshState() {
+     if (r.body.ok) S.tasks = (r.body.runs || []).map(runToTask);
+     S.health = h.body?.ok ? h.body : {ok: false, gate: null};
+     S.worker = {alive: Boolean(h.body?.ok), cloud: true, pid: null};
++    S.mcp = h.body?.mcp === true;
+     return;
+   }
+   const {body} = await api('/api/state');
++  if (body.mcp !== undefined) S.mcp = body.mcp === true;
+   if (body.worker) S.worker = body.worker;
+   if (body.tasks) S.tasks = body.tasks;
+   if (body.projects) S.projects = body.projects;
+@@ -152,6 +160,47 @@ const sceneAt = (t) => {
+ const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+ const frames = () => Math.round(totalSec() * (S.tl.meta.fps || 30));
+ 
++// ---------- toast + session ----------
++// The toast lives on <body>, not inside #app, so a re-render never eats it.
++let toastT = 0;
++function showToast(text) {
++  let el = document.getElementById('toast');
++  if (!el) {
++    el = document.createElement('div');
++    el.id = 'toast';
++    el.className = 'toast';
++    el.setAttribute('role', 'status');
++    document.body.appendChild(el);
++  }
++  el.textContent = text;
++  el.classList.add('show');
++  clearTimeout(toastT);
++  toastT = setTimeout(() => el.classList.remove('show'), 2600);
++}
++
++let leaving = false;
++function sessionExpired() {
++  if (leaving) return;
++  leaving = true;
++  showToast(L('m.session'));
++  setTimeout(() => { location.href = '/login.html'; }, 1400);
++}
++
++async function loadSession() {
++  const {body} = await api('/api/session');
++  S.session = body?.ok ? body : null;
++  render();
++}
++// The logout button only exists where a session exists: open mode has none to end.
++const canLogout = () => Boolean(S.session) && S.session.auth !== 'open';
++
++async function doLogout() {
++  S.menu = false;
++  render();
++  await api('/api/logout', {});
++  location.href = '/login.html';
++}
++
+ // ---------- shell: top bar + bottom tabs ----------
+ function topBar() {
+   const w = S.worker;
+@@ -163,7 +212,15 @@ function topBar() {
+   const lampTxt = cloud
+     ? (cloudOk ? (busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
+     : (w.alive ? (busy ? t('lamp.worker.busy') : t('lamp.worker.on')) : t('lamp.worker.off'));
+-  return `<header class="top"><h1>${t('app.name')}</h1><span class="s">${lampTxt}</span><span class="${lampCls}" role="img" aria-label="${lampTxt}"></span></header>`;
++  const menu = S.menu
++    ? `<div class="menu" id="appMenu" role="menu">
++        <a class="mi" role="menuitem" href="#/settings">${t('settings.tools')}</a>
++        ${canLogout() ? `<button class="mi" role="menuitem" data-act="logout">${t('menu.logout')}</button>` : ''}
++      </div>`
++    : '';
++  return `<header class="top"><h1>${t('app.name')}</h1><span class="s">${lampTxt}</span><span class="${lampCls}" role="img" aria-label="${lampTxt}"></span>
++    <button class="morebtn" id="more" aria-haspopup="menu" aria-expanded="${S.menu ? 'true' : 'false'}" aria-label="${t('menu.more')}" title="${t('menu.more')}">...</button>
++    ${menu}</header>`;
+ }
+ function bottomTabs() {
+   const r = S.route;
+@@ -543,9 +600,11 @@ function toolMatches(tool) {
+ function toolCard(tool) {
+   const open = Boolean(S.tools.open[tool.name]);
+   const inputs = tool.inputs || [];
+-  const capLine = tool.countsTowardCap
+-    ? L('tools.capOn', {n: S.tools.data?.caps?.render ?? '—'})
+-    : L('tools.capOff');
++  // The number comes from the server's own caps, never typed in here.
++  const caps = S.tools.data?.caps || {};
++  const capLine = tool.cap === 'render' ? L('tools.cap.render', {n: caps.render ?? '—'})
++    : tool.cap === 'write' ? L('tools.cap.write', {n: caps.write ?? '—'})
++      : L('tools.cap.total', {n: caps.total ?? '—'});
+   return `
+   <div class="tcard ${open ? 'open' : ''}">
+     <button class="thit" data-tool="${esc(tool.name)}" aria-expanded="${open ? 'true' : 'false'}">
+@@ -599,7 +658,9 @@ function toolsPanel() {
+   const st = S.tools;
+   const chips = [['all', L('tools.all')], ['read', L('tools.read')], ['write', L('tools.write')], ['run', L('tools.run')], ['destructive', L('tools.destructive')]]
+     .map(([k, l]) => `<button class="tchipbtn${st.kind === k ? ' on' : ''}" data-tfilter="${k}">${l}</button>`).join('');
+-  const body = st.err
++  const body = S.mcp === false
++    ? `<p class="hint">${L('tools.unavailable')}</p>`
++    : st.err
+     ? `<div class="banner err">${esc(st.err)}</div><button class="btn ghost small" data-act="tools-retry">${L('tools.retry')}</button>`
+     : st.data
+       ? `<div class="tsearch"><input type="search" data-input="toolsq" value="${esc(st.q)}" placeholder="${esc(L('tools.search'))}" aria-label="${esc(L('tools.search'))}"></div>
+@@ -612,6 +673,7 @@ function toolsPanel() {
+       <h3>${L('settings.tools')} <span class="nodechip">MCP · <span id="toolCount">${st.data ? st.data.counters.total : '—'}</span></span></h3>
+       <p class="hint">${L('settings.tools.note')}</p>
+       ${body}
++      ${S.mcp === false || st.err ? '' : `<p class="hint">${L('tools.cap.note')}</p>`}
+     </div>`;
+ }
+ 
+@@ -640,7 +702,12 @@ function settingsPage() {
+       ${body}
+       ${cloudOn() ? `<button class="btn ghost small" data-act="reload-setup">${t('btn.reload')}</button>` : ''}
+       <p class="hint">${t('settings.checklist.note')}</p>
+-    </div>${toolsPanel()}</div>`;
++    </div>${toolsPanel()}
++    ${canLogout() ? `<div class="plate">
++      <h3>${t('menu.logout')}</h3>
++      <p class="hint">${t('settings.logout.note')}</p>
++      <button class="btn ghost small" data-act="logout">${t('menu.logout')}</button>
++    </div>` : ''}</div>`;
+ }
+ 
+ // ---------- render & events ----------
+@@ -652,13 +719,15 @@ function render() {
+   if ((S.route === '/settings' || S.route === '/setup') && cloudOn() && !S.setup) loadSetup();
+   if (S.route === '/settings' || S.route === '/setup') {
+     paintTools();
+-    if (!S.tools.data && !S.tools.err) loadTools();
++    if (!S.tools.data && !S.tools.err && S.mcp !== false) loadTools();
+   }
+ }
+ 
+ function mutate(fn) { fn(); S.dirty = true; render(); }
+ 
+ document.addEventListener('click', async (e) => {
++  if (e.target.closest('#more')) { S.menu = !S.menu; render(); return; }
++  if (S.menu && !e.target.closest('#appMenu')) { S.menu = false; render(); }
+   const cell = e.target.closest('[data-scene]');
+   if (cell) { S.sel = Number(cell.dataset.scene); const t0 = S.tl.scenes.slice(0, S.sel).reduce((a, s) => a + (Number(s.durationSec) || 0), 0); S.scrub = t0; render(); return; }
+   const ratioBtn = e.target.closest('[data-ratio]');
+@@ -719,6 +788,7 @@ document.addEventListener('click', async (e) => {
+   }
+   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
+   if (act === 'tools-retry') { await loadTools(true); return; }
++  if (act === 'logout') { await doLogout(); return; }
+   if (act === 'add-scene') mutate(() => {
+     const n = S.tl.scenes.length + 1;
+     S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: L('m.sceneN', {n})});
+@@ -863,7 +933,10 @@ document.addEventListener('input', (e) => {
+   }
+   else sc[f] = e.target.value;
+ });
++document.addEventListener('keydown', (e) => {
++  if (e.key === 'Escape' && S.menu) { S.menu = false; render(); }
++});
+ // re-render text-heavy views without losing focus mid-typing
+ document.addEventListener('change', () => render());
+ 
+-(async () => { await refreshState(); render(); })();
++(async () => { await refreshState(); await loadSession(); render(); })();
+diff --git a/editor/public/canvas/index.html b/editor/public/canvas/index.html
+index 3f0f198..8bc2f3c 100644
+--- a/editor/public/canvas/index.html
++++ b/editor/public/canvas/index.html
+@@ -165,7 +165,16 @@ return{x:LTR()?0:310,y:56,w:Math.max(200,stage.clientWidth-310-(inspOpen?336:0))
+ function applyView(){layer.style.transform='translate3d('+panX+'px,'+panY+'px,0) scale('+zoom+')';layer.classList.toggle('compact',zoom<.5);$('#zoom').textContent=Math.round(zoom*100)+'%';drawMini()}
+ function fit(pad){pad=pad===undefined?44:pad;const b=bounds(),c=content();
+ let z=Math.min((c.w-pad*2)/b.w,(c.h-pad*2)/b.h);
+-if(mobile()){zoom=Math.min(1.5,Math.max(.55,(stage.clientWidth-24)/220));panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=Math.max(c.y+8,c.y+(c.h-b.h*zoom)/2-b.y*zoom);applyView();return}
++if(mobile()){
++  // fit on a phone means fit in both directions: the width sets the usual zoom, and a
++  // chain taller than the content box zooms out further, so nothing sits under the
++  // "01 /05" pill or the bottom strip
++  const zw=Math.max(.55,(stage.clientWidth-24)/220);
++  const zh=Math.max(.35,(c.h-16)/b.h);
++  zoom=Math.min(1.5,zw,zh);
++  panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;
++  panY=Math.max(c.y+8,c.y+(c.h-b.h*zoom)/2-b.y*zoom);
++  applyView();return}
+ zoom=Math.min(1.6,Math.max(.35,z));
+ panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=c.y+(c.h-b.h*zoom)/2-b.y*zoom;applyView()}
+ function toGraph(cx,cy){const r=stage.getBoundingClientRect();return{x:(cx-r.left-panX)/zoom,y:(cy-r.top-panY)/zoom}}
+@@ -371,6 +380,15 @@ const lampEl=$('#mcplamp'),toastEl=$('#toast');
+ function setLamp(s){lampEl.className=s||''}
+ function showToast(t){toastEl.textContent=t;toastEl.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('show'),2600)}
+ let toastT=0;
++// Any 401 from the server means the session is gone: one toast, then the login page.
++// Wrapping fetch here covers every call this page makes, including the ones inside
++// the MCP sheet, without touching each call site.
++const rawFetch=window.fetch.bind(window);
++window.fetch=async(...a)=>{
++  const r=await rawFetch(...a);
++  if(r.status===401){showToast(T('m.session','انتهت الجلسة. سجّل الدخول تاني.'));setTimeout(()=>{location.href='/login.html'},1400)}
++  return r;
++};
+ function openMcp(b){$('#mcpsheet').classList.toggle('open',b);document.body.classList.toggle('sheetopen',b);if(b){loadMcp()}}
+ function fitCfg(){const c=$('#mcpcfg');if(!c)return;c.style.height='auto';c.style.height=Math.min(220,c.scrollHeight)+'px'}
+ function mcpDone(msg,warn){const d=$('#mcpdone');if(!d)return;d.textContent=msg;d.classList.toggle('warn',!!warn);d.style.display=''}
+diff --git a/editor/public/i18n.js b/editor/public/i18n.js
+index 8f5a4aa..c91d15d 100644
+--- a/editor/public/i18n.js
++++ b/editor/public/i18n.js
+@@ -229,6 +229,10 @@ export const STRINGS = {
+     'm.taskStopped': 'المهمة اتوقفت: العامل بطل قبل ما تخلص. شغّل العامل وجرب تاني.',
+     'm.taskFail': 'المهمة فشلت: {code}',
+     'm.bullet': 'نقطة',
++    'menu.more': 'المزيد',
++    'menu.logout': 'تسجيل الخروج',
++    'm.session': 'انتهت الجلسة. سجّل الدخول تاني.',
++    'settings.logout.note': 'بيقطع الجلسة على الجهاز ده. المشاريع والملفات مش بتتمسح.',
+     // agent tools (MCP) list — every card is built from GET /api/mcp/tools
+     'settings.tools': 'أدوات الوكيل (MCP)',
+     'settings.tools.note': 'القائمة دي جاية من السيرفر نفسه: كل أداة بنوعها واللي بتلمسه وصلاحيتها. مش مكتوبة بالإيد هنا.',
+@@ -246,8 +250,11 @@ export const STRINGS = {
+     'tools.inputs': 'المدخلات',
+     'tools.noInputs': 'مفيش مدخلات',
+     'tools.scope': 'الصلاحية المطلوبة',
+-    'tools.capOn': 'بتتحسب على حد اليوم في الوضع المفتوح: {n} نداء',
+-    'tools.capOff': 'مش بتتحسب على الحد اليومي',
++    'tools.cap.render': 'بتتحسب على حد الرندر اليومي في الوضع المفتوح: {n} نداء',
++    'tools.cap.write': 'بتتحسب على حد الكتابة اليومي في الوضع المفتوح: {n} نداء',
++    'tools.cap.total': 'قراءة: بس الحد الكلي اليومي في الوضع المفتوح: {n} نداء',
++    'tools.cap.note': 'الحدود دي بتتحسب في الوضع المفتوح بس. التوكن بيتعد عليه ومش بيتوقف.',
++    'tools.unavailable': 'أدوات الوكيل (MCP) مش متاحة على الهوست ده لسه. القائمة بتظهر على السيرفر المحلي.',
+     'tools.required': 'مطلوب',
+     'tools.foot': 'الإجمالي {total} · قراءة {read} · كتابة {write} · تشغيل {run} · حذف {destructive}',
+     'tools.link': '{n} أداة',
+@@ -487,6 +494,10 @@ export const STRINGS = {
+     'm.taskStopped': 'The task stopped: the worker quit before it finished. Start the worker and try again.',
+     'm.taskFail': 'The task failed: {code}',
+     'm.bullet': 'Point',
++    'menu.more': 'More',
++    'menu.logout': 'Sign out',
++    'm.session': 'Your session ended. Sign in again.',
++    'settings.logout.note': 'Ends the session on this device. Projects and files stay.',
+     'settings.tools': 'Agent tools (MCP)',
+     'settings.tools.note': 'This list comes from the server itself: each tool with its kind, what it touches and the scope it needs. None of it is written by hand here.',
+     'tools.loading': 'Reading the tools…',
+@@ -503,8 +514,11 @@ export const STRINGS = {
+     'tools.inputs': 'Inputs',
+     'tools.noInputs': 'No inputs',
+     'tools.scope': 'Scope needed',
+-    'tools.capOn': 'Counts toward the daily cap in open mode: {n} calls',
+-    'tools.capOff': 'Does not count toward the daily cap',
++    'tools.cap.render': 'Counts toward the daily render cap in open mode: {n} calls',
++    'tools.cap.write': 'Counts toward the daily write cap in open mode: {n} calls',
++    'tools.cap.total': 'Read: only the overall daily limit in open mode: {n} calls',
++    'tools.cap.note': 'These caps apply in open mode only. A Bearer token is counted but never blocked.',
++    'tools.unavailable': 'Agent tools (MCP) are not available on this host yet. The list lives on the local server.',
+     'tools.required': 'required',
+     'tools.foot': '{total} total · {read} read · {write} write · {run} run · {destructive} delete',
+     'tools.link': '{n} tools',
+diff --git a/editor/server.mjs b/editor/server.mjs
+index 6311d8c..395ed8c 100644
+--- a/editor/server.mjs
++++ b/editor/server.mjs
+@@ -281,6 +281,8 @@ const routes = {
+   'POST /api/logout': (req) => ({__cookie: sessionCookie(req, '', 0), ok: true}),
+   'GET /api/session': (req) => ({ok: true, auth: AUTH_MODE, signedIn: authed(req)}),
+   'GET /api/state': () => ({
++    // capability flag: this server has the MCP layer, the cloud Worker does not
++    mcp: true,
+     worker: workerInfo(),
+     projects: listProjects(),
+     tasks: listTasks({limit: 30}).map(taskPublic),
+diff --git a/tests/cap-class.test.mjs b/tests/cap-class.test.mjs
+new file mode 100644
+index 0000000..7dc58ae
+--- /dev/null
++++ b/tests/cap-class.test.mjs
+@@ -0,0 +1,57 @@
++// The tool list tells a person which daily cap a tool counts against. This test
++// holds that claim to the code that actually enforces it: for every class, the
++// counter that moves is the one the registry named, and a zero cap stops exactly
++// that class and nothing else.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++process.env.RMCP_DATA_DIR = mkdtempSync(join(tmpdir(), 'rmcp-caps-'));
++const {toolRegistry, callTool} = await import('../core/mcp.mjs');
++const {usage} = await import('../core/mcp-auth.mjs');
++
++const ofClass = (c) => toolRegistry().filter((t) => t.cap === c);
++const counters = () => {
++  const u = usage() || {};
++  return {write: u.write || 0, render: u.render || 0, total: u.total || 0};
++};
++const code = (out) => out?.body?.error?.code || null;
++
++test('every tool names a cap class the server knows', () => {
++  for (const t of toolRegistry()) assert.ok(['render', 'write', 'total'].includes(t.cap), `${t.name} has cap ${t.cap}`);
++  assert.ok(ofClass('render').length >= 1 && ofClass('write').length >= 3 && ofClass('total').length >= 3, 'all three classes are populated');
++});
++
++test('the counter that moves is the class the registry named', async () => {
++  const caps = {write: 500, render: 500, total: 5000};
++  const moved = {render: 'render', write: 'write', total: 'total'};
++  for (const cls of ['render', 'write', 'total']) {
++    for (const tool of ofClass(cls).slice(0, 3)) {
++      const before = counters();
++      // arguments are deliberately useless: consume() runs before the handler, so the
++      // counter moves either way, and nothing is created by accident
++      await callTool(tool.name, {}, {scope: 'open', caps});
++      const after = counters();
++      // every open-mode call moves the overall counter; a classed call moves its own too
++      assert.equal(after.total, before.total + 1, `${tool.name} (${cls}) must move the overall counter`);
++      if (moved[cls] !== 'total') assert.equal(after[moved[cls]], before[moved[cls]] + 1, `${tool.name} (${cls}) must move the ${moved[cls]} counter`);
++      for (const other of ['render', 'write']) {
++        if (other !== moved[cls]) assert.equal(after[other], before[other], `${tool.name} (${cls}) must not move the ${other} counter`);
++      }
++    }
++  }
++});
++
++test('a zero cap stops exactly its own class', async () => {
++  const caps = {write: 0, render: 0, total: 5000};
++  const w = await callTool(ofClass('write')[0].name, {}, {scope: 'open', caps});
++  assert.equal(code(w), 'OPEN_CAP_REACHED', 'a write tool is refused by the write cap');
++  const r = await callTool(ofClass('render')[0].name, {}, {scope: 'open', caps});
++  assert.equal(code(r), 'OPEN_CAP_REACHED', 'a render tool is refused by the render cap');
++  const before = counters();
++  const t = await callTool('projects_list', {}, {scope: 'open', caps});
++  assert.equal(code(t), null, 'a read tool is not refused while the overall cap has room');
++  assert.equal(counters().total, before.total + 1, 'and it moves only the overall counter');
++});
+diff --git a/tests/session.test.mjs b/tests/session.test.mjs
+new file mode 100644
+index 0000000..dcb8125
+--- /dev/null
++++ b/tests/session.test.mjs
+@@ -0,0 +1,148 @@
++// A3 + A4: signing out, and what a dead session looks like from an open tab.
++// The cookie is stateless (signed with SESSION_SECRET), so a "dead session" is a
++// cookie the running server no longer accepts. That is what the restart below models.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {spawn} from 'node:child_process';
++import {mkdtempSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++
++const PORT = 4394;
++const PW = 'sess-pw';
++const BASE = `http://127.0.0.1:${PORT}`;
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++
++function boot(extra = {}) {
++  const dir = mkdtempSync(join(tmpdir(), 'rmcp-sess-'));
++  const srv = spawn(process.execPath, ['editor/server.mjs'], {
++    env: {...process.env, PORT: String(PORT), APP_PASSWORD: PW, RMCP_DATA_DIR: dir, ...extra},
++    stdio: 'ignore',
++  });
++  return {srv, dir};
++}
++async function up() {
++  for (let i = 0; i < 40; i++) { try { await fetch(`${BASE}/login.html`); return; } catch { await sleep(250); } }
++  throw new Error('server did not start');
++}
++
++test('logout clears the session cookie and the next API call is 401', {timeout: 60000}, async () => {
++  const {srv} = boot();
++  try {
++    await up();
++    const anon = await fetch(`${BASE}/api/state`);
++    assert.equal(anon.status, 401, 'no session: 401');
++    const bad = await fetch(`${BASE}/api/login`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({password: 'nope'})});
++    assert.equal(bad.status, 401, 'wrong password: 401');
++    const ok = await fetch(`${BASE}/api/login`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({password: PW})});
++    assert.equal(ok.status, 200, 'right password: 200');
++    const setCookie = ok.headers.get('set-cookie') || '';
++    const cookie = setCookie.split(';')[0];
++    assert.match(cookie, /^mj_session=.+/, 'login sets a session cookie');
++    const signedIn = await fetch(`${BASE}/api/state`, {headers: {cookie}});
++    assert.equal(signedIn.status, 200, 'the session works');
++
++    const out = await fetch(`${BASE}/api/logout`, {method: 'POST', headers: {cookie, 'content-type': 'application/json'}, body: '{}'});
++    assert.equal(out.status, 200, 'logout answers 200');
++    const clear = out.headers.get('set-cookie') || '';
++    assert.match(clear, /Max-Age=0/, 'logout clears the cookie in the browser');
++    // what the browser holds after that answer is an empty cookie
++    const after = await fetch(`${BASE}/api/state`, {headers: {cookie: 'mj_session='}});
++    assert.equal(after.status, 401, 'after logout the next API call is 401');
++    const session = await fetch(`${BASE}/api/session`, {headers: {cookie: 'mj_session='}});
++    const body = await session.json();
++    assert.equal(body.signedIn, false, '/api/session says signed out');
++  } finally { srv.kill(); }
++});
++
++test('the "..." menu signs out; open mode has no logout button', {timeout: 180000}, async () => {
++  const {ensureBrowser, openBrowser} = await import('@remotion/renderer');
++  await ensureBrowser();
++  const browser = await openBrowser('chrome', {chromiumOptions: {}});
++  const page = await browser.newPage({context: () => null, logLevel: 'error', indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => {}});
++  let srv = null;
++  try {
++    ({srv} = boot());
++    await up();
++    await page.setViewport({width: 390, height: 820, deviceScaleFactor: 1});
++    await page.goto({url: `${BASE}/login.html`, timeout: 30000});
++    await page.evaluate((pw) => { document.querySelector('#pw').value = pw; document.querySelector('#f').dispatchEvent(new Event('submit')); }, PW);
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => location.pathname.startsWith('/canvas'))) break; await sleep(250); }
++    assert.ok(await page.evaluate(() => location.pathname.startsWith('/canvas')), 'signing in lands on the canvas');
++
++    await page.goto({url: `${BASE}/#/home`, timeout: 30000});
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('#more')))) break; await sleep(250); }
++    const menu = await page.evaluate(() => {
++      document.querySelector('#more').click();
++      const m = document.querySelector('#appMenu');
++      const items = m ? [...m.querySelectorAll('.mi')].map((x) => ({text: x.textContent.trim(), h: Math.round(x.getBoundingClientRect().height), logout: x.dataset.act === 'logout'})) : [];
++      const b = document.querySelector('#more').getBoundingClientRect();
++      return {items, more: [Math.round(b.left), Math.round(b.right), Math.round(b.height)], expanded: document.querySelector('#more').getAttribute('aria-expanded'), inner: innerWidth};
++    });
++    assert.equal(menu.expanded, 'true', 'the menu button reports itself expanded');
++    assert.ok(menu.items.some((i) => i.logout), 'the menu holds a sign-out item');
++    for (const i of menu.items) assert.ok(i.h >= 44, `menu item "${i.text}" is ${i.h}px high, needs 44`);
++    assert.ok(menu.more[2] >= 44, 'the "..." button is 44px');
++    assert.ok(menu.more[0] >= 0 && menu.more[1] <= menu.inner, 'the "..." button is inside the viewport');
++
++    // the Settings page carries the same sign-out
++    await page.goto({url: `${BASE}/#/settings`, timeout: 30000});
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('[data-act="logout"]')))) break; await sleep(250); }
++    assert.ok(await page.evaluate(() => Boolean(document.querySelector('[data-act="logout"]'))), 'Settings has a sign-out button');
++
++    // sign out from the menu
++    await page.goto({url: `${BASE}/#/home`, timeout: 30000});
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('#more')))) break; await sleep(250); }
++    await page.evaluate(() => { document.querySelector('#more').click(); document.querySelector('[data-act="logout"]').click(); });
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => location.pathname === '/login.html')) break; await sleep(250); }
++    assert.equal(await page.evaluate(() => location.pathname), '/login.html', 'signing out lands on the login page');
++    const after = await page.evaluate(async () => (await fetch('/api/state')).status);
++    assert.equal(after, 401, 'the session is gone: the next API call is 401');
++
++    // A4: an open tab whose session dies gets one toast, then the login page.
++    srv.kill();
++    await sleep(400);
++    ({srv} = boot({SESSION_SECRET: 'a-different-secret'}));
++    await up();
++    await page.goto({url: `${BASE}/login.html`, timeout: 30000});
++    await page.evaluate((pw) => { document.querySelector('#pw').value = pw; document.querySelector('#f').dispatchEvent(new Event('submit')); }, PW);
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => location.pathname.startsWith('/canvas'))) break; await sleep(250); }
++    await page.goto({url: `${BASE}/#/tasks`, timeout: 30000});
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('#more')))) break; await sleep(250); }
++    srv.kill();
++    await sleep(400);
++    ({srv} = boot({SESSION_SECRET: 'yet-another-secret'}));
++    await up();
++    let toast = '';
++    let landed = false;
++    for (let i = 0; i < 60; i++) {
++      const s = await page.evaluate(() => ({t: (document.querySelector('#toast.show') || {}).textContent || '', p: location.pathname}));
++      if (s.t) toast = s.t;
++      if (s.p === '/login.html') { landed = true; break; }
++      await sleep(250);
++    }
++    assert.ok(toast.length > 0, 'a toast was shown when the session died');
++    assert.ok(landed, 'a dead session lands on the login page');
++
++    // open mode: nothing to sign out of
++    srv.kill();
++    await sleep(400);
++    ({srv} = boot({AUTH_MODE: 'open', APP_PASSWORD: ''}));
++    await up();
++    await page.goto({url: `${BASE}/#/home`, timeout: 30000});
++    for (let i = 0; i < 40; i++) { if (await page.evaluate(() => Boolean(document.querySelector('#more')))) break; await sleep(250); }
++    const openMode = await page.evaluate(() => {
++      document.querySelector('#more').click();
++      const m = document.querySelector('#appMenu');
++      const menuHas = Boolean(m && m.querySelector('[data-act="logout"]'));
++      location.hash = '#/settings';
++      return {menuHas, settingsHas: Boolean(document.querySelector('[data-act="logout"]'))};
++    });
++    assert.equal(openMode.menuHas, false, 'open mode: no sign-out in the menu');
++    await sleep(800);
++    assert.equal(await page.evaluate(() => Boolean(document.querySelector('[data-act="logout"]'))), false, 'open mode: no sign-out in Settings');
++  } finally {
++    try { await browser?.close({silent: true}); } catch {}
++    srv?.kill();
++  }
++});
+diff --git a/tests/tools-ui.test.mjs b/tests/tools-ui.test.mjs
+index 37cf401..58fcbc1 100644
+--- a/tests/tools-ui.test.mjs
++++ b/tests/tools-ui.test.mjs
+@@ -81,7 +81,8 @@ test('settings tool list: server-driven, no clipping at 390 and 360, every contr
+     const rec = api.tools.find((t) => t.name === first);
+     assert.ok(opened.text.includes(rec.effect), 'the detail shows the server effect line');
+     assert.ok(opened.text.includes(rec.scope), 'the detail shows the scope the tool needs');
+-    if (rec.countsTowardCap) assert.ok(opened.text.includes(String(api.caps.render)), 'a capped tool shows the open-mode cap');
++    const capN = rec.cap === 'render' ? api.caps.render : rec.cap === 'write' ? api.caps.write : api.caps.total;
++    assert.ok(opened.text.includes(String(capN)), `a ${rec.cap}-class tool shows that cap's number from the server`);
+ 
+     // the search box narrows the same server list
+     await page.evaluate(() => {
