@@ -19,7 +19,7 @@ body.phone #stage{inset:auto;inset-inline-start:50%;inset-block-start:50%;inline
 .proj{flex:1;max-inline-size:340px;margin-inline:auto;block-size:34px;display:grid;place-items:center;background:var(--ink);border:1px solid var(--line);border-radius:8px;font-weight:700;font-size:13px;padding:0 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sp{flex:0 0 4px}
 .seg{display:inline-flex;background:var(--ink);border:1px solid var(--line);border-radius:9px;padding:3px;gap:2px;flex:none}
-.seg button{block-size:28px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:var(--steel);font-size:12px;cursor:pointer}
+.seg button{min-block-size:var(--tap);padding:0 12px;border:0;border-radius:7px;background:transparent;color:var(--steel);font-size:12px;cursor:pointer}
 .seg button.on{background:var(--tab);color:var(--tab-ink);font-weight:700}
 #meter{font:600 10px var(--mono);color:var(--steel);letter-spacing:.06em;padding:0 4px;white-space:nowrap}
 #mcpbtn,#phone,#savebtn{block-size:var(--tap);min-inline-size:var(--tap);padding:0 12px;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
@@ -161,6 +161,12 @@ html[dir="rtl"] .node>*{direction:rtl}
 #mcpsheet.open{display:grid;transform:none}
 #mcpsheet .ih{display:flex;align-items:center;gap:8px}
 #mcpsheet .ih b{flex:1;font-size:16px;font-weight:700}
+/* close X on every sheet: inline-end, 44px target */
+.xclose{flex:none;inline-size:var(--tap);block-size:var(--tap);display:grid;place-items:center;border-radius:var(--r-pill);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);font-size:20px;line-height:1;cursor:pointer}
+.xclose:hover{background:var(--panel)}
+/* link to the full tool list in Settings, 44px tall, never a top-bar item */
+.toolslink{display:flex;align-items:center;justify-content:space-between;gap:8px;min-block-size:var(--tap);padding:0 12px;border-radius:var(--r-ctl);background:var(--panel-2);border:1px solid var(--line);color:var(--bone);text-decoration:none;font-size:12px;font-weight:600}
+.toolslink b{font:700 12px var(--mono);color:var(--tab)}
 #mcpsheet .st{font:600 10px var(--mono);color:var(--steel);letter-spacing:.06em}
 #mcpsheet .endpoint{direction:ltr;text-align:left;font:600 12px var(--mono);color:var(--tab);background:var(--ink);border:1px solid var(--line);padding:9px 10px;border-radius:10px;overflow-x:auto;white-space:nowrap;min-block-size:var(--tap);display:flex;align-items:center}
 #mcpsheet .cfg{display:block;inline-size:100%;margin:0;border:1px solid var(--line);resize:none;direction:ltr;text-align:left;font:400 11px/1.7 var(--mono);color:var(--bone);background:var(--ink);padding:10px 12px;border-radius:10px;white-space:pre-wrap;word-break:break-all;user-select:text}

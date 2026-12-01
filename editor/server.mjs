@@ -17,7 +17,7 @@ import {
   ROOT, listProjects, readProject, saveProject,
   createTask, listTasks, readTask, workerInfo,
 } from '../core/store.mjs';
-import {handleRpc, toolCatalog, PROTOCOL_VERSION, verifyDownload} from '../core/mcp.mjs';
+import {handleRpc, toolCatalog, toolRegistry, PROTOCOL_VERSION, verifyDownload} from '../core/mcp.mjs';
 import {
   tokenStatus, createToken, revokeToken, verifyBearer,
   openStatus, enableOpen, disableOpen, rotateOpen, verifyOpenPath,
@@ -315,6 +315,11 @@ const routes = {
 
   // ---- MCP settings (session-gated, same door as the rest of the editor UI)
   'GET /api/mcp': () => mcpStatus(),
+  'GET /api/mcp/tools': () => {
+    const tools = toolRegistry();
+    const by = (f) => tools.filter(f).length;
+    return {ok: true, tools, counters: {total: tools.length, read: by((t) => t.kind === 'read'), write: by((t) => t.kind === 'write' && !t.destructive), run: by((t) => t.kind === 'render' || t.kind === 'output'), destructive: by((t) => t.destructive)}, caps: OPEN_CAPS};
+  },
   'POST /api/mcp/token': () => {
     const {token, record} = createToken({});
     return {

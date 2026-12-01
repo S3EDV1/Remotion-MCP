@@ -632,6 +632,63 @@ tool({
 // ---- protocol
 const KIND_SCOPE = {read: 'read', write: 'write', render: 'run', output: 'output'};
 
+
+// What each tool touches and does, in one short line. Rendered by the editor's tools list.
+// Every registry tool must have an entry here (tests/mcp-tools.test.mjs fails otherwise).
+const TOUCHES = ['projects', 'nodes', 'wires', 'params', 'settings', 'assets', 'runs', 'video'];
+const META = {
+  projects_list: ['projects', 'Lists saved projects. Changes nothing.'],
+  projects_get: ['projects', 'Reads one project with its scenes. Changes nothing.'],
+  projects_create: ['projects', 'Creates a new project file.'],
+  projects_duplicate: ['projects', 'Creates a copy of a project under a new id.'],
+  projects_delete: ['projects', 'Deletes a project.'],
+  projects_export: ['projects', 'Reads a project as a portable file. Changes nothing.'],
+  projects_import: ['projects', 'Creates a project from an exported file.'],
+  nodes_list: ['nodes', 'Lists the scene nodes of a project. Changes nothing.'],
+  nodes_types: ['nodes', 'Lists node types and whether each can run here. Changes nothing.'],
+  nodes_create: ['nodes', 'Adds a scene node to a project.'],
+  nodes_update: ['nodes', 'Edits a scene node.'],
+  nodes_delete: ['nodes', 'Removes a scene node from a project.'],
+  nodes_move: ['nodes', 'Changes the order of a scene node.'],
+  wires_list: ['wires', 'Lists the wires between nodes. Changes nothing.'],
+  wires_connect: ['wires', 'Connects two nodes with a wire.'],
+  wires_disconnect: ['wires', 'Removes a wire between two nodes.'],
+  node_params_get: ['params', 'Reads the parameters of a node. Changes nothing.'],
+  node_params_set: ['params', 'Changes the parameters of a node.'],
+  project_settings_get: ['settings', 'Reads project settings. Changes nothing.'],
+  project_settings_set: ['settings', 'Changes project settings.'],
+  validate_timeline: ['projects', 'Checks a project for problems. Changes nothing.'],
+  assets_upload_begin: ['assets', 'Starts an asset upload and returns a one-time upload link.'],
+  assets_upload_confirm: ['assets', 'Finishes an asset upload after the file arrived.'],
+  assets_list: ['assets', 'Lists uploaded assets. Changes nothing.'],
+  pipeline_run: ['runs', 'Starts a render of a whole project. Counts toward the render cap.'],
+  node_run: ['runs', 'Runs a single node. Counts toward the render cap.'],
+  run_status: ['runs', 'Reads the state of a run. Changes nothing.'],
+  run_progress: ['runs', 'Reads per-node progress of a run. Changes nothing.'],
+  run_cancel: ['runs', 'Stops a running render.'],
+  run_video: ['video', 'Returns a link to the finished video file.'],
+  run_frames: ['video', 'Returns still frames from a run.'],
+  runs_list: ['runs', 'Lists recent runs. Changes nothing.'],
+};
+for (const t of T) {
+  const m = META[t.name];
+  if (m) { t.touches = [m[0]]; t.effect = m[1]; }
+}
+
+export function toolRegistry() {
+  return T.map((t) => {
+    const props = t.inputSchema?.properties || {};
+    const req = new Set(t.inputSchema?.required || []);
+    return {
+      name: t.name, title: t.title, description: t.description, kind: t.kind,
+      destructive: !!t.destructive, scope: KIND_SCOPE[t.kind] || 'read',
+      touches: t.touches || [], effect: t.effect || '',
+      countsTowardCap: t.kind === 'render' || t.kind === 'output',
+      inputs: Object.entries(props).map(([k, v]) => ({name: k, type: Array.isArray(v.type) ? v.type.join('|') : (v.type || 'any'), required: req.has(k), description: v.description || ''})),
+    };
+  });
+}
+
 export function toolCatalog() {
   return T.map((t) => ({
     name: t.name,

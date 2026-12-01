@@ -92,6 +92,7 @@ const S = {
   health: null,
   setup: null,
   blobs: {},
+  tools: {loading: false, err: null, data: null, q: '', kind: 'all', open: {}},
 };
 
 window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; render(); });
@@ -468,6 +469,152 @@ function languagePanel() {
     </div>`;
 }
 
+// ---------- agent tools (MCP) ----------
+// The list is the server's own answer to GET /api/mcp/tools: nothing here is a
+// hand-written copy of the registry. Arabic titles come from TOOL_AR by tool
+// name and fall back to the registry title for a tool the map does not know.
+const TOUCH_ORDER = ['projects', 'nodes', 'wires', 'params', 'settings', 'assets', 'runs', 'video'];
+const KIND_GLYPH = {read: '\u25CD', write: '\u270E', render: '\u25B6', output: '\u21E9'};
+const TOOL_AR = {
+  projects_list: 'عرض المشاريع',
+  projects_get: 'قراءة مشروع',
+  projects_create: 'إنشاء مشروع',
+  projects_duplicate: 'نسخ مشروع',
+  projects_delete: 'حذف مشروع',
+  projects_export: 'تصدير مشروع',
+  projects_import: 'استيراد مشروع',
+  nodes_list: 'عرض العقد',
+  nodes_types: 'أنواع العقد وحالتها',
+  nodes_create: 'إضافة عقدة',
+  nodes_update: 'تعديل عقدة',
+  nodes_delete: 'حذف عقدة',
+  nodes_move: 'ترتيب عقدة',
+  wires_list: 'عرض الوصلات',
+  wires_connect: 'توصيل عقدتين',
+  wires_disconnect: 'فصل عقدتين',
+  node_params_get: 'قراءة بارامترات العقدة',
+  node_params_set: 'تعديل بارامترات العقدة',
+  project_settings_get: 'قراءة إعدادات المشروع',
+  project_settings_set: 'تعديل إعدادات المشروع',
+  validate_timeline: 'فحص المشروع',
+  assets_upload_begin: 'بدء رفع ملف',
+  assets_upload_confirm: 'تأكيد رفع ملف',
+  assets_list: 'عرض الملفات',
+  pipeline_run: 'رندر مشروع',
+  node_run: 'تشغيل عقدة',
+  run_status: 'حالة التشغيل',
+  run_progress: 'تقدّم التشغيل',
+  run_cancel: 'إلغاء تشغيل',
+  run_video: 'رابط الفيديو',
+  run_frames: 'صور من التشغيل',
+  runs_list: 'عرض التشغيلات',
+};
+
+async function loadTools(force = false) {
+  if (S.tools.loading) return;
+  if (S.tools.data && !force) return;
+  S.tools.loading = true;
+  S.tools.err = null;
+  if (force) S.tools.data = null;
+  const {status, body} = await api('/api/mcp/tools');
+  S.tools.loading = false;
+  if (body && body.ok && Array.isArray(body.tools)) {
+    S.tools.data = {tools: body.tools, counters: body.counters || {}, caps: body.caps || {}};
+  } else {
+    S.tools.err = status === 401 ? L('err.pw') : (body?.error?.message || L('tools.error'));
+  }
+  if (S.route === '/settings' || S.route === '/setup') render();
+}
+
+const toolTitle = (tool) => (lang() === 'ar' ? (TOOL_AR[tool.name] || tool.title) : tool.title);
+const kindLabel = (tool) => (tool.destructive ? L('kind.destructive') : L('kind.' + tool.kind));
+
+function toolMatches(tool) {
+  const f = S.tools.kind;
+  if (f === 'read' && tool.kind !== 'read') return false;
+  if (f === 'write' && !(tool.kind === 'write' && !tool.destructive)) return false;
+  if (f === 'run' && !(tool.kind === 'render' || tool.kind === 'output')) return false;
+  if (f === 'destructive' && !tool.destructive) return false;
+  const q = S.tools.q.trim().toLowerCase();
+  if (!q) return true;
+  return [tool.name, tool.title, toolTitle(tool), tool.description, tool.effect].join(' ').toLowerCase().includes(q);
+}
+
+function toolCard(tool) {
+  const open = Boolean(S.tools.open[tool.name]);
+  const inputs = tool.inputs || [];
+  const capLine = tool.countsTowardCap
+    ? L('tools.capOn', {n: S.tools.data?.caps?.render ?? '—'})
+    : L('tools.capOff');
+  return `
+  <div class="tcard ${open ? 'open' : ''}">
+    <button class="thit" data-tool="${esc(tool.name)}" aria-expanded="${open ? 'true' : 'false'}">
+      <span class="tic" data-kind="${esc(tool.destructive ? 'destructive' : tool.kind)}" aria-hidden="true">${KIND_GLYPH[tool.kind] || '·'}</span>
+      <span class="tmain">
+        <span class="tname">${esc(toolTitle(tool))}</span>
+        <span class="tmono" dir="ltr">${esc(tool.name)}</span>
+        <span class="tdesc">${esc(tool.description || '')}</span>
+      </span>
+      <span class="tchip${tool.destructive ? ' bad' : ''}">${esc(kindLabel(tool))}</span>
+    </button>
+    ${open ? `<div class="topen">
+      <div class="trow"><span class="tk">${L('tools.effect')}</span><span class="tv">${esc(tool.effect || '—')}</span></div>
+      <div class="trow"><span class="tk">${L('tools.scope')}</span><span class="tv mono" dir="ltr">${esc(tool.scope)}</span></div>
+      <div class="trow"><span class="tk">${L('tools.inputs')}</span><span class="tv">${inputs.length ? '' : L('tools.noInputs')}</span></div>
+      ${inputs.length ? `<ul class="tin">${inputs.map((i) => `<li><span class="mono" dir="ltr">${esc(i.name)}</span><span class="ttype mono">${esc(i.type)}</span>${i.required ? `<span class="tchip req">${L('tools.required')}</span>` : ''}</li>`).join('')}</ul>` : ''}
+      <div class="trow"><span class="tk">CAP</span><span class="tv">${esc(capLine)}</span></div>
+    </div>` : ''}
+  </div>`;
+}
+
+function toolsListHtml() {
+  const d = S.tools.data;
+  if (!d) return '';
+  const shown = d.tools.filter(toolMatches);
+  if (!shown.length) return `<p class="hint">${L('tools.empty')}</p>`;
+  const groups = TOUCH_ORDER.map((k) => [k, shown.filter((x) => (x.touches || [])[0] === k)]).filter(([, list]) => list.length);
+  const rest = shown.filter((x) => !TOUCH_ORDER.includes((x.touches || [])[0]));
+  if (rest.length) groups.push(['', rest]);
+  return groups.map(([k, list]) => `
+    <div class="tgroup">
+      <div class="tgh"><span>${k ? esc(L('touch.' + k)) : '—'}</span><span class="tgn mono">${list.length}</span></div>
+      ${list.map(toolCard).join('')}
+    </div>`).join('');
+}
+
+function paintTools() {
+  const box = $('#toolList');
+  if (box) box.innerHTML = toolsListHtml();
+  const foot = $('#toolFoot');
+  if (foot) {
+    const c = S.tools.data?.counters;
+    foot.textContent = c ? L('tools.foot', {total: c.total, read: c.read, write: c.write, run: c.run, destructive: c.destructive}) : '';
+  }
+  document.querySelectorAll('[data-tfilter]').forEach((b) => b.classList.toggle('on', b.dataset.tfilter === S.tools.kind));
+  const cnt = $('#toolCount');
+  if (cnt) cnt.textContent = S.tools.data ? String(S.tools.data.counters.total) : '—';
+}
+
+function toolsPanel() {
+  const st = S.tools;
+  const chips = [['all', L('tools.all')], ['read', L('tools.read')], ['write', L('tools.write')], ['run', L('tools.run')], ['destructive', L('tools.destructive')]]
+    .map(([k, l]) => `<button class="tchipbtn${st.kind === k ? ' on' : ''}" data-tfilter="${k}">${l}</button>`).join('');
+  const body = st.err
+    ? `<div class="banner err">${esc(st.err)}</div><button class="btn ghost small" data-act="tools-retry">${L('tools.retry')}</button>`
+    : st.data
+      ? `<div class="tsearch"><input type="search" data-input="toolsq" value="${esc(st.q)}" placeholder="${esc(L('tools.search'))}" aria-label="${esc(L('tools.search'))}"></div>
+         <div class="tchips">${chips}</div>
+         <div id="toolList" class="tlist">${toolsListHtml()}</div>
+         <div class="tfoot" id="toolFoot"></div>`
+      : `<p class="hint">${L('tools.loading')}</p>`;
+  return `
+    <div class="plate toolsplate">
+      <h3>${L('settings.tools')} <span class="nodechip">MCP · <span id="toolCount">${st.data ? st.data.counters.total : '—'}</span></span></h3>
+      <p class="hint">${L('settings.tools.note')}</p>
+      ${body}
+    </div>`;
+}
+
 function settingsPage() {
   const st = S.setup;
   const items = st?.items || [];
@@ -493,7 +640,7 @@ function settingsPage() {
       ${body}
       ${cloudOn() ? `<button class="btn ghost small" data-act="reload-setup">${t('btn.reload')}</button>` : ''}
       <p class="hint">${t('settings.checklist.note')}</p>
-    </div></div>`;
+    </div>${toolsPanel()}</div>`;
 }
 
 // ---------- render & events ----------
@@ -503,6 +650,10 @@ function render() {
   const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : settingsRoute ? settingsPage() : isEditor ? editorPage() : homePage();
   $('#app').innerHTML = `<div class="app ${isEditor ? 'wide' : ''}">${topBar()}<main>${page}</main>${bottomTabs()}</div>`;
   if ((S.route === '/settings' || S.route === '/setup') && cloudOn() && !S.setup) loadSetup();
+  if (S.route === '/settings' || S.route === '/setup') {
+    paintTools();
+    if (!S.tools.data && !S.tools.err) loadTools();
+  }
 }
 
 function mutate(fn) { fn(); S.dirty = true; render(); }
@@ -537,6 +688,10 @@ document.addEventListener('click', async (e) => {
   }
   const langBtn = e.target.closest('[data-lang]');
   if (langBtn) { setLang(langBtn.dataset.lang); render(); return; }
+  const tfBtn = e.target.closest('[data-tfilter]');
+  if (tfBtn) { S.tools.kind = tfBtn.dataset.tfilter; paintTools(); return; }
+  const toolHit = e.target.closest('[data-tool]');
+  if (toolHit) { const n = toolHit.dataset.tool; S.tools.open[n] = !S.tools.open[n]; paintTools(); return; }
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   if (act === 'cloud-save') {
@@ -563,6 +718,7 @@ document.addEventListener('click', async (e) => {
     render(); return;
   }
   if (act === 'reload-setup') { S.setup = null; render(); await loadSetup(); return; }
+  if (act === 'tools-retry') { await loadTools(true); return; }
   if (act === 'add-scene') mutate(() => {
     const n = S.tl.scenes.length + 1;
     S.tl.scenes.push({id: `s${Date.now().toString(36)}`, type: 'text', durationSec: 3, kicker: '', text: L('m.sceneN', {n})});
@@ -681,6 +837,7 @@ async function pollTask(id) {
 }
 
 document.addEventListener('input', (e) => {
+  if (e.target.dataset.input === 'toolsq') { S.tools.q = e.target.value; paintTools(); return; }
   const ck = e.target.dataset.cloud;
   if (ck) { S.cloudDraft[ck] = e.target.value; return; }
   const f = e.target.dataset.field;

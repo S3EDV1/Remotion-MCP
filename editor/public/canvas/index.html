@@ -23,7 +23,8 @@
 <div id="toast" class="ui"></div>
 <div id="mcpsheet" class="ui">
 <button class="sheeth" id="mcpdrag" aria-label="سحب"></button>
-<div class="ih"><b id="mcpTitle">ربط الوكيل · MCP</b><span class="chip" id="mcpChip">—</span></div>
+<div class="ih"><b id="mcpTitle">ربط الوكيل · MCP</b><span class="chip" id="mcpChip">—</span><button class="xclose" id="mcpX" type="button" aria-label="إغلاق">×</button></div>
+<a class="toolslink" id="mcpToolsLink" href="/#/settings"><span id="mcpToolsLabel">أدوات الوكيل</span><b id="mcpToolsN">—</b></a>
 <div class="st" id="mcpL1">نقطة النهاية</div>
 <div class="endpoint" id="mcpurl">—</div>
 <div class="st" id="mcpL2">التوكن</div>
@@ -48,7 +49,7 @@
 </div>
 <div id="insp" class="ui">
 <button class="sheeth" id="sheet" aria-label="سحب اللوحة"></button>
-<div class="ih"><b id="ititle">عنوان</b><span class="chip" id="ichip">S01</span></div>
+<div class="ih"><b id="ititle">عنوان</b><span class="chip" id="ichip">S01</span><button class="xclose" id="inspX" type="button" aria-label="إغلاق">×</button></div>
 <div class="st" id="ist">IDLE</div>
 <div class="fld"><label id="ilbl">النص</label><input type="text" id="itext" value=""></div>
 <div class="fld" id="fstype" style="display:none"><label>نوع المشهد</label><div class="kv" id="istype">—</div></div>
@@ -87,6 +88,7 @@ function applyI18n(){
   set('#fvoice label','canvas.field.voice');set('#flic label','canvas.field.licence');
   set('#srcseg button[data-v="upload"]','canvas.source.upload');set('#srcseg button[data-v="tts"]','canvas.source.tts');
   set('#mcpTitle','canvas.mcp.title');set('#mcpChip','canvas.mcp.chip');
+  set('#mcpToolsLabel','canvas.tools.label');set('#mcpX','canvas.sheet.close');set('#inspX','canvas.sheet.close');
   set('#mcpcopy','canvas.mcp.copy');set('#mcpclose','canvas.mcp.close');
   set('#mcpL1','canvas.mcp.endpoint');set('#mcpL2','canvas.mcp.tokLabel');
   set('#mcpL3','canvas.mcp.hint');set('#mcpL4','canvas.mcp.openLabel');set('#mcpL5','canvas.mcp.calls');
@@ -158,12 +160,12 @@ function place(n){n.el.style.setProperty('--x',n.x+'px');n.el.style.setProperty(
 function layout(){const H=lane==='h';NODES.forEach((n,i)=>{if(H){const r=i>>2,c=i%4,b=(r%2?c:3-c)*290;n.x=LTR()?870-b:b;n.y=r*210}else{n.x=0;n.y=i*170}place(n)});updateWires();drawMini()}
 function bounds(){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;NODES.forEach(n=>{x0=Math.min(x0,n.x);y0=Math.min(y0,n.y);x1=Math.max(x1,n.x+220);y1=Math.max(y1,n.y+140)});return{x:x0,y:y0,x0,y0,x1,y1,w:x1-x0,h:y1-y0}}
 function content(){const m=mobile();
-if(m){const mini=$('#mon').classList.contains('mini'),top=mini?156:280;return{x:0,y:top,w:stage.clientWidth,h:Math.max(120,stage.clientHeight-top-64)}}
+if(m){const mini=$('#mon').classList.contains('mini'),top=mini?156:280;return{x:0,y:top,w:stage.clientWidth,h:Math.max(120,stage.clientHeight-top-64-52)}}
 return{x:LTR()?0:310,y:56,w:Math.max(200,stage.clientWidth-310-(inspOpen?336:0)),h:stage.clientHeight-56-72}}
 function applyView(){layer.style.transform='translate3d('+panX+'px,'+panY+'px,0) scale('+zoom+')';layer.classList.toggle('compact',zoom<.5);$('#zoom').textContent=Math.round(zoom*100)+'%';drawMini()}
 function fit(pad){pad=pad===undefined?44:pad;const b=bounds(),c=content();
 let z=Math.min((c.w-pad*2)/b.w,(c.h-pad*2)/b.h);
-if(mobile()){zoom=Math.min(1.5,Math.max(.55,(stage.clientWidth-24)/220));panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=c.y+8-b.y*zoom;applyView();return}
+if(mobile()){zoom=Math.min(1.5,Math.max(.55,(stage.clientWidth-24)/220));panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=Math.max(c.y+8,c.y+(c.h-b.h*zoom)/2-b.y*zoom);applyView();return}
 zoom=Math.min(1.6,Math.max(.35,z));
 panX=c.x+(c.w-b.w*zoom)/2-b.x*zoom;panY=c.y+(c.h-b.h*zoom)/2-b.y*zoom;applyView()}
 function toGraph(cx,cy){const r=stage.getBoundingClientRect();return{x:(cx-r.left-panX)/zoom,y:(cy-r.top-panY)/zoom}}
@@ -376,7 +378,14 @@ const mcpEndpoint=()=>location.origin+'/mcp';
 function cfgText(url,tok){return JSON.stringify({mcpServers:{montaj:{url,headers:{Authorization:'Bearer '+(tok||'<التوكن>')}}}},null,2)}
 async function loadMcp(){
   try{const r=await fetch('/api/mcp',{cache:'no-store'});if(!r.ok)throw 0;MCP.state=await r.json()}catch(_){MCP.state=null}
-  renderMcp();
+  renderMcp();loadToolCount();
+}
+// the count is the server's answer, not a number typed in here
+async function loadToolCount(){
+  const el=$('#mcpToolsN');if(!el)return;
+  try{const r=await fetch('/api/mcp/tools',{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();const n=j&&j.counters?j.counters.total:null;
+    if(n==null)throw 0;el.textContent=T('tools.link','{n} أداة').replace('{n}',String(n));
+  }catch(_){el.textContent='—'}
 }
 function renderMcp(){
   const st=MCP.state;$('#mcpurl').textContent=mcpEndpoint();
@@ -406,6 +415,8 @@ async function mcpPost(path,body){const r=await fetch(path,{method:'POST',header
 $('#mcpbtn').onclick=()=>openMcp(true);$('#morebtn').onclick=()=>openMcp(true);
 lampEl.onclick=()=>openMcp(true);
 $('#mcpclose').onclick=()=>openMcp(false);
+$('#mcpX').onclick=()=>openMcp(false);
+$('#inspX').onclick=()=>openInsp(false);
 $('#mcpGen').onclick=async()=>{const r=await mcpPost('/api/mcp/token');
   if(r.body&&r.body.ok){MCP.token=r.body.token;await loadMcp();mcpDone('التوكن اتولّد وظهر هنا مرة واحدة. انسخ الإعداد دلوقتي — بعد كده مش هيظهر تاني.',false);showToast('تم توليد التوكن')}
   else mcpDone('مقدرتش أولّد توكن',true)};

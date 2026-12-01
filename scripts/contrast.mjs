@@ -27,6 +27,9 @@ export const PAIRS = [
   ['bone', 'panel-2', 4.5, 'node body row text'], ['bone-2', 'panel-2', 4.5, 'chip text on panel-2'],
   ['out', 'node', 3, 'output port / active wire on node (non-text)'], ['out', 'ink', 3, 'active wire on canvas (non-text)'],
   ['wire', 'ink', 3, 'wire on canvas (non-text)'], ['bone', 'ink', 3, 'input port ring contrast (non-text)'],
+  ['bad', 'panel-2', 4.5, 'destructive chip text on panel-2 (tool card)'],
+  ['steel', 'panel-2', 3, 'mono tool name on panel-2 card'],
+  ['tab', 'char', 3, 'tool list link count on the MCP sheet'],
 ];
 export function run() {
   return PAIRS.map(([f, b, min, what]) => ({f, b, min, what, r: ratio(tok[f], tok[b])})).map((x) => ({...x, ok: x.r >= x.min}));
