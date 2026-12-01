@@ -4,6 +4,7 @@
 // An open deployment has to be asked for out loud (ALLOW_OPEN=true).
 // The password travels in the `x-app-password` header only: never a query
 // parameter, so it never lands in a URL, a log line or a Referer.
+import {validSession, readCookie, originOk} from './session.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function digest(value) {
@@ -32,4 +33,20 @@ export async function gateOk(request, env) {
   if (diff === 0) return true;
   await sleep(250); // slow down guessing; costs one worker request, not a render
   return false;
+}
+
+// Who is asking, and how. The password header (CLI, runner, scripts) and the session cookie
+// (browsers) are both accepted; a write that arrives on the cookie must also pass the Origin check.
+export async function authenticate(request, env, url) {
+  const mode = gateMode(env);
+  if (mode === 'open') return {ok: true, via: 'open'};
+  if (mode === 'closed') return {ok: false, code: 'GATE_REQUIRED'};
+  if (request.headers.get('x-app-password')) {
+    return (await gateOk(request, env)) ? {ok: true, via: 'header'} : {ok: false, code: 'BAD_PASSWORD'};
+  }
+  if (await validSession(env, readCookie(request))) {
+    return originOk(request, url) ? {ok: true, via: 'cookie'} : {ok: false, code: 'ORIGIN_MISMATCH'};
+  }
+  await sleep(250);
+  return {ok: false, code: 'AUTH_REQUIRED'};
 }

@@ -6,6 +6,7 @@ import {sign} from '../src/hmac.mjs';
 import {cleanup} from '../src/retention.mjs';
 import {reapStale} from '../src/reaper.mjs';
 import {setupReport} from '../src/setup.mjs';
+import {issueSession, validSession, SESSION_TTL_MS} from '../src/session.mjs';
 import {mkEnv, makeDB, makeBucket} from './helpers.mjs';
 
 const BASE = 'https://api.test';
@@ -467,4 +468,72 @@ test('node registry lists the 15 flat pipeline ids and counts only tested nodes 
   assert.equal(n.pipeline.filter((p) => p.status === 'registered').length >= 1, true);
   assert.equal(n.tested, 0);
   assert.ok(n.nodes.every((x) => x.tested === false));
+});
+
+// ---- browser sessions: signed cookie, Origin check on writes
+const pwEnv = () => ({DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret', APP_PASSWORD: 'shared-pw'});
+const cookieOf = (res) => (res.headers.get('set-cookie') || '').split(';')[0];
+
+test('login sets a signed HttpOnly Secure SameSite=Strict cookie and never puts it in the body', async () => {
+  const env = pwEnv();
+  const r = await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}});
+  assert.equal(r.status, 200);
+  const sc = r.headers.get('set-cookie');
+  assert.match(sc, /^mj_session=/);
+  for (const flag of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', 'Max-Age=604800']) assert.ok(sc.includes(flag), `cookie has ${flag}`);
+  const raw = await r.text();
+  assert.ok(!raw.includes(cookieOf(r).split('=')[1]), 'the body does not carry the session');
+  assert.ok(!raw.includes('shared-pw'));
+  // a wrong or empty password gets no cookie
+  for (const body of [{password: 'nope'}, {password: ''}, {}, {password: 5}]) {
+    const bad = await call(env, '/api/login', {method: 'POST', body});
+    assert.equal(bad.status, 401);
+    assert.equal(bad.headers.get('set-cookie'), null);
+  }
+});
+
+test('the cookie authenticates reads; writes on a cookie need this site as Origin; the password header needs no Origin', async () => {
+  const env = pwEnv();
+  const cookie = cookieOf(await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}}));
+  assert.equal((await call(env, '/api/projects', {cookie})).status, 200);
+  assert.equal((await call(env, '/api/session', {cookie})).status, 200);
+  assert.equal((await (await call(env, '/api/session', {cookie})).json()).signedIn, true);
+  assert.equal((await (await call(env, '/api/session')).json()).signedIn, false);
+  const write = (headers) => call(env, '/api/projects', {method: 'POST', cookie, body: {timeline: TL}, headers});
+  const none = await write({});
+  assert.equal(none.status, 403);
+  assert.equal((await none.json()).code, 'ORIGIN_MISMATCH');
+  assert.equal((await write({origin: 'https://evil.example'})).status, 403, 'a foreign Origin is refused');
+  assert.equal((await write({origin: BASE})).status, 201, 'this site as Origin is accepted');
+  // CLI / runner style: header password, no cookie, no Origin
+  const cli = await call(env, '/api/projects', {method: 'POST', body: {timeline: TL}, headers: {'x-app-password': 'shared-pw'}});
+  assert.equal(cli.status, 201);
+  // no cookie and no header
+  assert.equal((await call(env, '/api/projects')).status, 401);
+});
+
+test('a tampered, expired or re-keyed cookie is not a session; logout clears it', async () => {
+  const env = pwEnv();
+  const good = await issueSession(env);
+  assert.equal(await validSession(env, good), true);
+  assert.equal(await validSession(env, good.slice(0, -2) + 'ff'), false, 'a changed signature fails');
+  const [t, sig] = good.split('.');
+  assert.equal(await validSession(env, `${(parseInt(t, 36) + 1).toString(36)}.${sig}`), false, 'a changed time fails');
+  const old = await issueSession(env, Date.now() - SESSION_TTL_MS - 1000);
+  assert.equal(await validSession(env, old), false, 'older than seven days is not a session');
+  assert.equal(await validSession({...env, APP_PASSWORD: 'other-pw'}, good), false, 'changing the password signs everyone out');
+  assert.equal(await validSession({...env, APP_PASSWORD: ''}, good), false);
+  assert.equal((await call(env, '/api/projects', {cookie: `mj_session=${old}`})).status, 401);
+  const out = await call(env, '/api/logout', {method: 'POST', cookie: `mj_session=${good}`});
+  assert.equal(out.status, 200);
+  assert.match(out.headers.get('set-cookie'), /Max-Age=0/);
+});
+
+test('login from a foreign Origin is refused, and a closed gate refuses login too', async () => {
+  const env = pwEnv();
+  const r = await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}, headers: {origin: 'https://evil.example'}});
+  assert.equal(r.status, 403);
+  assert.equal(r.headers.get('set-cookie'), null);
+  const closed = {DB: makeDB(), BUCKET: makeBucket(), CALLBACK_SECRET: 'cb-secret'};
+  assert.equal((await call(closed, '/api/login', {method: 'POST', body: {password: 'x'}})).status, 503);
 });

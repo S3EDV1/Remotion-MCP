@@ -5,7 +5,8 @@
 // Guardrails live here, server-side, because this is the only place a client
 // cannot edit: one active render, duration/size/daily caps, a kill switch, and
 // a signed callback that cannot be replayed.
-import {gateOk, gateMode} from './gate.mjs';
+import {gateOk, gateMode, authenticate} from './gate.mjs';
+import {issueSession, sessionCookie, SESSION_TTL_MS} from './session.mjs';
 import {verify} from './hmac.mjs';
 import {setupReport} from './setup.mjs';
 import {limits, timelineCost, publicLimits, ACTIVE_STATUSES} from './limits.mjs';
@@ -520,7 +521,28 @@ export default {
     // a Worker that was deployed without either answers nothing, instead of everything.
     if (path.startsWith('/api/')) {
       if (gateMode(env) === 'closed') return bad('this deployment has no access gate: set APP_PASSWORD (recommended), or ALLOW_OPEN=true to run open on purpose', 503, {code: 'GATE_REQUIRED'});
-      if (!(await gateOk(request, env))) return bad('password required', 401);
+      // sign in: the password is checked here and never stored; the browser gets a session cookie
+      if (path === '/api/login' && method === 'POST') {
+        const url2 = url;
+        if (gateMode(env) === 'open') return json({ok: true, auth: 'open'});
+        if (request.headers.get('origin') && request.headers.get('origin') !== url2.origin) return bad('wrong origin', 403, {code: 'ORIGIN_MISMATCH'});
+        let body = {};
+        try { body = await request.json(); } catch { /* empty body: wrong password below */ }
+        if (typeof body?.password !== 'string' || !body.password) return bad('wrong password', 401, {code: 'BAD_PASSWORD'});
+        const fake = new Request(request.url, {headers: {'x-app-password': body.password}});
+        if (!(await gateOk(fake, env))) return bad('wrong password', 401, {code: 'BAD_PASSWORD'});
+        const value = await issueSession(env);
+        return json({ok: true, auth: 'password'}, 200, {'set-cookie': sessionCookie(value, SESSION_TTL_MS / 1000)});
+      }
+      if (path === '/api/logout' && method === 'POST') {
+        return json({ok: true}, 200, {'set-cookie': sessionCookie('', 0)});
+      }
+      const who = await authenticate(request, env, url);
+      if (path === '/api/session') return json({ok: true, auth: gateMode(env), signedIn: who.ok});
+      if (!who.ok) {
+        if (who.code === 'ORIGIN_MISMATCH') return bad('this request did not come from this site', 403, {code: 'ORIGIN_MISMATCH'});
+        return bad('password required', 401, {code: 'AUTH_REQUIRED'});
+      }
     }
 
     if (path === '/api/setup') {

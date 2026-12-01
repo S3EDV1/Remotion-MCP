@@ -12,16 +12,20 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<'
 // local server on this machine. With one, the same calls go to the deployed
 // Cloudflare Worker and carry the shared password when the deployment has one.
 const CLOUD_STORE = 'montaj.cloud.v1';
+// The deployment password is never written to disk: localStorage keeps the URL only, and the
+// password lives in this tab's memory until it closes. A password left behind by an older
+// version is removed the first time this runs.
 function loadCloud() {
   try {
     const raw = localStorage.getItem(CLOUD_STORE);
     if (!raw) return {url: '', password: ''};
     const p = JSON.parse(raw);
-    return {url: String(p.url || '').trim().replace(/\/+$/, ''), password: String(p.password || '')};
+    if ('password' in p) localStorage.setItem(CLOUD_STORE, JSON.stringify({url: String(p.url || '')}));
+    return {url: String(p.url || '').trim().replace(/\/+$/, ''), password: ''};
   } catch { return {url: '', password: ''}; }
 }
 function saveCloud(cfg) {
-  try { localStorage.setItem(CLOUD_STORE, JSON.stringify(cfg)); } catch { /* private mode: stays for this tab only */ }
+  try { localStorage.setItem(CLOUD_STORE, JSON.stringify({url: cfg.url})); } catch { /* private mode: stays for this tab only */ }
 }
 const cloudOn = () => Boolean(S.cloud.url);
 const fmtClock = (iso) => {
