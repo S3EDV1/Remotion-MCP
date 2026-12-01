@@ -291,11 +291,11 @@ test('setup report reads real presence and never leaks values', async () => {
   assert.equal(r1.items.find((i) => i.id === 'github').status, 'missing');
   assert.equal(r1.items.find((i) => i.id === 'render-gate').status, 'missing');
   assert.equal(r1.items.find((i) => i.id === 'password').status, 'optional-not-set');
-  const full = {...bare, CALLBACK_SECRET: 'sss-secret-value', GITHUB_TOKEN: 'ghp_x', RENDER_REPO: 'a/b', RENDER_WORKFLOW: 'render.yml', APP_PASSWORD: 'pw-secret-value'};
-  const raw = await (await call(full, '/api/setup', {headers: {'x-app-password': 'pw-secret-value'}})).text();
+  const full = {...bare, CALLBACK_SECRET: 'sss-secret-value', GITHUB_TOKEN: 'ghp_x', RENDER_REPO: 'a/b', RENDER_WORKFLOW: 'render.yml', APP_PASSWORD: 'pw-secret-value-long-enough', SESSION_SECRET: 'sess-secret-value'};
+  const raw = await (await call(full, '/api/setup', {headers: {'x-app-password': 'pw-secret-value-long-enough'}})).text();
   assert.equal(JSON.parse(raw).ready, true);
   assert.equal(JSON.parse(raw).renderReady, true);
-  assert.ok(!raw.includes('sss-secret-value') && !raw.includes('ghp_x') && !raw.includes('pw-secret-value'));
+  assert.ok(!raw.includes('sss-secret-value') && !raw.includes('ghp_x') && !raw.includes('pw-secret-value-long-enough') && !raw.includes('sess-secret-value'));
 });
 
 test('health is open even when gated, and says whether the gate is on', async () => {
@@ -621,4 +621,22 @@ test('runner heartbeat works on a closed gate, and actions mode reports no runne
   assert.equal(r.status, 200, 'the signed runner route does not use the gate');
   const actions = mkEnv();
   assert.equal((await (await call(actions, '/api/health')).json()).runner, null);
+});
+
+test('login refuses cross-site browser requests but still works from curl; setup warns about weak passwords and a missing SESSION_SECRET', async () => {
+  const env = pwEnv();
+  const cross = await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}, headers: {'sec-fetch-site': 'cross-site'}});
+  assert.equal(cross.status, 403);
+  assert.equal((await cross.json()).code, 'CROSS_SITE');
+  assert.equal(cross.headers.get('set-cookie'), null);
+  assert.equal((await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}, headers: {'sec-fetch-site': 'same-origin', origin: BASE}})).status, 200);
+  assert.equal((await call(env, '/api/login', {method: 'POST', body: {password: 'shared-pw'}})).status, 200, 'curl: no Origin, no Sec-Fetch-Site');
+  const short = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'short-pw'});
+  assert.equal(short.items.find((i) => i.id === 'password').status, 'weak');
+  assert.equal(short.ready, false);
+  assert.ok(short.warnings.some((w) => /shorter than 16/.test(w)));
+  const noSecret = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'a-long-enough-password'});
+  assert.ok(noSecret.warnings.some((w) => /SESSION_SECRET is not set/.test(w)), 'a missing SESSION_SECRET is warned about');
+  const ok = setupReport({DB: {}, BUCKET: {}, CALLBACK_SECRET: 'c', APP_PASSWORD: 'a-long-enough-password', SESSION_SECRET: 's'});
+  assert.ok(!ok.warnings.some((w) => /SESSION_SECRET|shorter/.test(w)));
 });

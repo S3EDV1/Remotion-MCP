@@ -554,6 +554,9 @@ export default {
       if (path === '/api/login' && method === 'POST') {
         const url2 = url;
         if (gateMode(env) === 'open') return json({ok: true, auth: 'open'});
+        // login-CSRF: a page on another site must not be able to sign a browser in. Browsers say where
+        // a request came from in Sec-Fetch-Site; curl and scripts send nothing and still work.
+        if (request.headers.get('sec-fetch-site') === 'cross-site') return bad('cross-site login is refused', 403, {code: 'CROSS_SITE'});
         if (request.headers.get('origin') && request.headers.get('origin') !== url2.origin) return bad('wrong origin', 403, {code: 'ORIGIN_MISMATCH'});
         let body = {};
         try { body = await request.json(); } catch { /* empty body: wrong password below */ }

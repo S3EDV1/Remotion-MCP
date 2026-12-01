@@ -7,7 +7,7 @@ import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const PORT = 4393;
+const PORT = 4411;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 test('cloud password is not stored in localStorage', {timeout: 120000}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rmcp-pw-'));

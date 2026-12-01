@@ -3,7 +3,10 @@
 const has = (v) => typeof v === 'string' ? v.trim().length > 0 : Boolean(v);
 const bound = (b) => Boolean(b) && typeof b === 'object';
 
+export const MIN_PASSWORD = 16;
+
 export function setupReport(env, {mode = 'actions'} = {}) {
+  const weak = has(env.APP_PASSWORD) && String(env.APP_PASSWORD).length < MIN_PASSWORD;
   const items = [
     {id: 'd1', label: 'Cloudflare D1 database (binding DB)', required: true, set: bound(env.DB),
       unlocks: 'saved projects and run history', how: 'wrangler d1 create, then put the id in wrangler.toml and run schema.sql'},
@@ -18,11 +21,17 @@ export function setupReport(env, {mode = 'actions'} = {}) {
       set: has(env.APP_PASSWORD) || String(env.ALLOW_OPEN || '').toLowerCase() === 'true',
       unlocks: 'the whole API: with neither set, every call except the health check and the signed runner routes is refused (503 GATE_REQUIRED), so a deployment nobody secured answers nobody',
       how: 'wrangler secret put APP_PASSWORD (recommended), or set ALLOW_OPEN=true in wrangler.toml if you really want it open'},
-    {id: 'password', label: 'APP_PASSWORD', required: false, set: has(env.APP_PASSWORD),
-      unlocks: 'protects your URL so strangers cannot read your projects or use your render minutes', how: 'wrangler secret put APP_PASSWORD'},
+    {id: 'password', label: `APP_PASSWORD (at least ${MIN_PASSWORD} characters)`, required: false, set: has(env.APP_PASSWORD) && !weak, weak,
+      unlocks: 'protects your URL so strangers cannot read your projects or use your render minutes', how: `wrangler secret put APP_PASSWORD, ${MIN_PASSWORD} or more characters. Also add a Cloudflare rate-limiting rule on /api/login: this Worker keeps no lockout counter`},
+    {id: 'session-secret', label: 'SESSION_SECRET', required: false, set: has(env.SESSION_SECRET),
+      unlocks: 'sessions are stateless: nothing on the server can end one. To sign every browser out, change APP_PASSWORD or SESSION_SECRET. Setting SESSION_SECRET lets you do that without changing the password', how: 'wrangler secret put SESSION_SECRET (any long random value)'},
     {id: 'ai', label: 'AI API keys', required: false, set: has(env.AI_API_KEY),
       unlocks: 'future AI features only, not needed for V1', how: 'not used yet'},
   ];
-  const ready = items.filter((i) => i.required).every((i) => i.set);
-  return {ready, items: items.map((i) => ({...i, status: i.set ? 'set' : (i.required ? 'missing' : 'optional-not-set')}))};
+  // a password that is set but too short is not a pass: say so, and hold renders back
+  const warnings = [];
+  if (weak) warnings.push(`APP_PASSWORD is shorter than ${MIN_PASSWORD} characters: choose a longer one`);
+  if (has(env.APP_PASSWORD) && !has(env.SESSION_SECRET)) warnings.push('SESSION_SECRET is not set: sessions are stateless, so signing everyone out means changing APP_PASSWORD');
+  const ready = items.filter((i) => i.required).every((i) => i.set) && !weak;
+  return {ready, warnings, items: items.map((i) => ({...i, status: weak && i.id === 'password' ? 'weak' : i.set ? 'set' : (i.required ? 'missing' : 'optional-not-set')}))};
 }

@@ -8,7 +8,7 @@ import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const PORT = 4392;
+const PORT = 4410;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 test('canvas: back arrow, "..." menu and sheet close buttons', {timeout: 180000}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rmcp-menu-'));

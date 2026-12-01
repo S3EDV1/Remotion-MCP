@@ -8,8 +8,8 @@ import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const PORT = 4394;
-const STUB = 4395;
+const PORT = 4412;
+const STUB = 4413;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 test('runner-offline state in the editor, from the Worker health flag', {timeout: 180000}, async () => {
   let health = {};

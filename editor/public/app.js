@@ -584,6 +584,7 @@ function connPanel() {
       <h3>${t('settings.connection')} <span class="nodechip">API</span></h3>
       <div class="field"><label>${t('settings.apiUrl')}</label><input type="text" dir="ltr" placeholder="https://your-worker.workers.dev" value="${esc(S.cloudDraft.url)}" data-cloud="url"></div>
       <div class="field"><label>${t('settings.password')}</label><input type="password" dir="ltr" autocomplete="off" value="${esc(S.cloudDraft.password)}" data-cloud="password"></div>
+      <p class="hint">${t('settings.sessionsNote')}</p>
       <div class="row">
         <button class="btn small" data-act="cloud-save">${t('btn.connect')}</button>
         <button class="btn ghost small" data-act="cloud-clear">${t('btn.local')}</button>

@@ -59,6 +59,11 @@ Tests (no Cloudflare account needed): `npm run test:cloud`.
 every API call must send it in the `x-app-password` header. Leave it unset and the API refuses
 everything unless you set `ALLOW_OPEN=true` to run open on purpose.
 It exists so a stranger who finds your URL cannot burn your GitHub Actions minutes.
+**Sessions and sign-out:** browser sessions are stateless (a signed cookie, seven days), so
+nothing on the server can end one. To sign every browser out, change `APP_PASSWORD` or
+`SESSION_SECRET` (set `SESSION_SECRET` so you can do it without touching the password).
+Use an `APP_PASSWORD` of at least 16 characters, and add a Cloudflare rate-limiting rule on
+`/api/login`: the Worker keeps no lockout counter. `/api/login` refuses cross-site browser requests.
 No shared data between deployments.
 Without a render-repo token the API says `not-dispatched` honestly and keeps the run queued.
 
