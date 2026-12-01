@@ -154,7 +154,7 @@ function sendCookie(res, code, body, cookie) {
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 
-const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.mp4': 'video/mp4'};
+const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.mp4': 'video/mp4'};
 
 function send(res, code, body, type = 'application/json; charset=utf-8') {
   res.writeHead(code, {'content-type': type, 'cache-control': 'no-store'});

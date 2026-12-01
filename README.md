@@ -125,3 +125,7 @@ through the same signed callbacks.
 Cancelling or reaping a run only marks it failed in the database. It does not cancel the
 GitHub Actions job (the workflow run id is never stored): the job keeps running and its
 upload is rejected because the run is no longer in flight.
+
+## Look and fonts
+
+All interface colours live in `editor/public/tokens.css`. `npm test` fails on any colour literal elsewhere in `editor/public`, on blur/filter/WebGL, and on a token pair below its contrast target (`node scripts/contrast.mjs` prints the ratios). Fonts are self-hosted from `editor/public/fonts/` (Cairo and IBM Plex Mono, SIL Open Font License, licence files included). There is no CDN at runtime.

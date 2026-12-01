@@ -3,6 +3,7 @@
 // is on disk, and never queues a render it cannot run.
 
 import {LANGS, t, setLang, initialLang, lang} from './i18n.js';
+import {DEFAULT_THEME} from './theme.js';
 setLang(initialLang());
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -56,15 +57,12 @@ const L = (k, v) => t(k, v);
 const RATIO_LABEL = new Proxy({}, {get: (_, k) => (typeof k === 'string' ? L('ratio.' + k) : undefined)});
 const SCENE_TYPES = new Proxy({}, {get: (_, k) => (typeof k === 'string' ? L('stype.' + k) : undefined), ownKeys: () => ['title', 'text', 'bullets', 'outro'], getOwnPropertyDescriptor: () => ({enumerable: true, configurable: true})});
 const RATIO_KEY = {'9x16': '9:16', '16x9': '16:9', '1x1': '1:1', '4x5': '4:5'};
-// Node accents: every scene type gets one color, the way an automation canvas
-// colors its block types. Same red/steel/bone palette as the rest of the bench.
-const SCENE_ACCENT = {title: '#e05a4b', text: '#d8cbb4', bullets: '#9aa39c', outro: '#7fa065'};
 const SCENE_GLYPH = {title: 'T', text: '≡', bullets: '•', outro: '■'};
 
 function blankTimeline() {
   return {
     meta: {title: L('new.title'), lang: lang(), dir: lang() === 'ar' ? 'rtl' : 'ltr', fps: 30},
-    theme: {bg1: '#191b1a', bg2: '#2a2d29', accent: '#e05a4b', text: '#d8cbb4', muted: '#a89e8c'},
+    theme: {...DEFAULT_THEME},
     scenes: [
       {id: 's1', type: 'title', durationSec: 3, kicker: '', text: L('new.s1')},
       {id: 's2', type: 'text', durationSec: 4, kicker: '', text: L('new.s2')},
@@ -74,7 +72,7 @@ function blankTimeline() {
 }
 
 const S = {
-  route: location.hash.replace('#', '') || '/editor',
+  route: location.hash.replace('#', '') || '/home',
   projectId: null,
   projectName: L('new.title'),
   tl: blankTimeline(),
@@ -96,7 +94,7 @@ const S = {
   blobs: {},
 };
 
-window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/editor'; S.msg = null; render(); });
+window.addEventListener('hashchange', () => { S.route = location.hash.replace('#', '') || '/home'; S.msg = null; render(); });
 
 // A cloud run is shown as a task so the run log keeps one shape in both modes.
 // Nothing is invented: a run without video bytes in R2 has no video here.
@@ -153,84 +151,51 @@ const sceneAt = (t) => {
 const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const frames = () => Math.round(totalSec() * (S.tl.meta.fps || 30));
 
-// ---------- console bar ----------
-function consoleBar() {
+// ---------- shell: top bar + bottom tabs ----------
+function topBar() {
   const w = S.worker;
   const busy = S.tasks.some((t) => t.state === 'running');
   const cloud = cloudOn();
   const cloudOk = cloud && S.health?.ok;
-  const lampCls = cloud ? (cloudOk ? (busy ? 'lamp busy' : 'lamp on') : 'lamp') : w.alive ? (busy ? 'lamp busy' : 'lamp on') : 'lamp';
+  const up = cloud ? cloudOk : w.alive;
+  const lampCls = up ? (busy ? 'lamp warn' : 'lamp ok') : 'lamp';
   const lampTxt = cloud
     ? (cloudOk ? (busy ? t('lamp.cloud.busy') : t('lamp.cloud.on')) : t('lamp.cloud.off'))
     : (w.alive ? (busy ? t('lamp.worker.busy') : t('lamp.worker.on')) : t('lamp.worker.off'));
-  const on = (r) => (S.route === r ? 'on' : '');
-  return `
-  <header class="console">
-    <div class="brand">${lang() === 'ar' ? 'مو<b>ن</b>تاج' : t('app.name')}<span class="brand-sub">${t('app.sub')}</span></div>
-    <nav>
-      <a href="#/editor" class="${on('/editor')}">${t('nav.editor')}</a>
-      <a href="#/projects" class="${on('/projects')}">${t('nav.projects')}</a>
-      <a href="#/tasks" class="${on('/tasks')}">${t('nav.tasks')}</a>
-      <a href="#/settings" class="${on('/settings') || on('/setup')}">${t('nav.settings')}</a>
-    </nav>
-    <div class="spacer"></div>
-    <div class="pipeline" title="${L('pipe.title')}">
-      ${[['FEED', S.tl.scenes.length > 0, false], ['GATE', true, false], ['ENCODE', busy, busy], ['TAKEUP', S.tasks.some((t) => t.state === 'done'), false]]
-        .map(([n, on, hot], i) => `${i ? '<span class="pconn"></span>' : ''}<span class="stn ${on ? 'on' : ''} ${hot ? 'busy' : ''}"><i></i>${n}</span>`).join('')}
-    </div>
-    <div class="leds">
-      <span class="led on"><i></i>PWR</span>
-      <span class="led ${cloudOk ? 'on' : ''}"><i></i>NET</span>
-      <span class="led ${busy ? 'busy' : ''}"><i></i>WRK</span>
-      <span class="led ${w.alive ? 'on' : ''}"><i></i>ENG</span>
-    </div>
-    <span class="${lampCls}"><i></i>${lampTxt}</span>
-  </header>`;
+  return `<header class="top"><h1>${t('app.name')}</h1><span class="s">${lampTxt}</span><span class="${lampCls}" role="img" aria-label="${lampTxt}"></span></header>`;
+}
+function bottomTabs() {
+  const r = S.route;
+  const cur = r === '/setup' ? '/settings' : r === '/editor' ? '/home' : r;
+  const items = [['/home', '\u2302', t('nav.home')], ['/projects', '\u2630', t('nav.projects')], ['/tasks', '\u23F1', t('nav.tasks')], ['/settings', '\u2699', t('nav.settings')]];
+  return `<nav class="tabs" aria-label="${t('app.name')}">${items.map(([h, g, l]) => `<a href="#${h}" class="${cur === h ? 'on' : ''}"><b aria-hidden="true">${g}</b>${l}</a>`).join('')}</nav>`;
 }
 
 // ---------- film strip ----------
 function strip() {
-  const holeRow = (wd) => `<svg class="holes" width="${wd}" height="12" viewBox="0 0 ${wd} 12" aria-hidden="true"><rect x="${(wd - 10) / 2}" y="0" width="10" height="12" rx="2"/></svg>`;
-  const reel = (side) => `<svg class="reel ${S.tasks.some((t) => t.state === 'running') ? 'spin' : ''} ${side}" viewBox="0 0 80 80" aria-hidden="true">
-    <circle cx="40" cy="40" r="37" class="reel-rim"/>
-    <circle cx="40" cy="40" r="30" class="reel-face"/>
-    ${[0, 72, 144, 216, 288].map((a) => `<rect x="35" y="14" width="10" height="16" rx="4" class="reel-win" transform="rotate(${a} 40 40)"/>`).join('')}
-    <circle cx="40" cy="40" r="7" class="reel-hub"/>
-  </svg>`;
   const running = S.tasks.some((t) => t.state === 'running');
-  const edge = () => `<div class="edge-wrap" aria-hidden="true">
-    <svg class="edge ${running ? 'flow' : ''}" viewBox="0 0 40 40" width="40" height="40">
-      <path class="edge-line" d="M2 20 C14 20, 26 20, 38 20"/>
-      <path class="edge-tip" d="M32 15 L38 20 L32 25"/>
-    </svg>
-  </div>`;
+  const edge = () => `<span class="edge-flat ${running ? 'flow' : ''}" aria-hidden="true"></span>`;
   const cells = S.tl.scenes.map((sc, i) => `
     ${i ? edge() : ''}
     <div class="cell-wrap">
-      ${holeRow(132)}
       <div class="frame-cell ${i === S.sel ? 'sel' : ''}" data-scene="${i}">
         <span class="port pin"></span><span class="port pout"></span>
         <span class="nlamp ${sc.text || (sc.items || []).length ? 'ok' : ''}"></span>
-        <span class="ftag" style="--acc:${SCENE_ACCENT[sc.type] || '#6e7370'}"><i>${SCENE_GLYPH[sc.type] || '?'}</i></span>
+        <span class="ftag" data-type="${esc(sc.type)}"><i>${SCENE_GLYPH[sc.type] || '?'}</i></span>
         <span class="fno">${String(i + 1).padStart(2, '0')}</span>
         <span class="fk">${esc(sc.kicker || SCENE_TYPES[sc.type] || '')}</span>
         <span class="ft">${esc(sc.type === 'bullets' ? (sc.items || []).join(' · ') : (sc.text || ''))}</span>
         <span class="fd">${sc.durationSec || 0}${L('unit.sec')} · ${SCENE_TYPES[sc.type] || sc.type}</span>
         <span class="fcode">35MM ▸ SC ${String(i + 1).padStart(2, '0')}</span>
       </div>
-      ${holeRow(132)}
     </div>`).join('');
   return `
   <div class="strip-wrap">
     <div class="strip">
-      ${reel('feed')}
       ${cells}
       <div class="cell-wrap">
-        ${holeRow(60)}
         <button class="frame-add" data-act="add-scene" title="${L('add.scene')}">+</button>
-        ${holeRow(60)}
       </div>
-      ${reel('takeup')}
     </div>
     <div class="counters">
       <span class="cnt">${L('cnt.scenes')} <span class="odo">${String(S.tl.scenes.length).padStart(2, '0')}</span></span>
@@ -264,16 +229,7 @@ function gate() {
     <div class="gate-head"><span class="dot"></span><span class="nodechip">NODE · SC ${String(S.sel + 1).padStart(2, '0')}</span>${L('gate.head')}<span class="ledtc">${led}</span></div>
     <div class="gate-view">
       <div class="screen-mount">
-        <svg class="reg-marks" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-          <path d="M6 0 L6 6 M0 6 L6 6" vector-effect="non-scaling-stroke"/>
-          <path d="M94 0 L94 6 M100 6 L94 6" vector-effect="non-scaling-stroke"/>
-          <path d="M6 100 L6 94 M0 94 L6 94" vector-effect="non-scaling-stroke"/>
-          <path d="M94 100 L94 94 M100 94 L94 94" vector-effect="non-scaling-stroke"/>
-          <path d="M50 47 L50 53 M47 50 L53 50" vector-effect="non-scaling-stroke" class="cross"/>
-        </svg>
-        <div class="screen ${cls}" lang="ar" dir="rtl" style="background:linear-gradient(160deg, ${th.bg1}, ${th.bg2})">
-          <div class="scanlines" aria-hidden="true"></div>
-          <div class="grain" aria-hidden="true"></div>
+        <div class="screen ${cls}" lang="ar" dir="rtl" style="background:${th.bg1}">
           ${body}
           <span class="approx">${L('pv.approx')}</span>
         </div>
@@ -304,7 +260,7 @@ function bench() {
   const seg = RATIOS.map((r) => `<button class="${S.ratio === r ? 'on' : ''}" data-ratio="${r}">${RATIO_LABEL[r]}</button>`).join('');
   const tab = S.benchTab || 'scene';
   const TABS = [['scene', t('tab.scene')], ['project', t('tab.project')], ['export', t('tab.export')], ['log', t('tab.log')], ['json', t('tab.json')]];
-  const tabs = TABS.map(([k, l]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('');
+  const tabs = TABS.map(([k, l]) => `<button class="btab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('');
 
   const projectPanel = `
     <div class="plate">
@@ -338,7 +294,7 @@ function bench() {
         <button class="btn ghost small" data-act="dup-scene">${t('btn.dup')}</button>
         <button class="btn ghost small" data-act="del-scene">${t('btn.del')}</button>
       </div>
-    </div>` : `<div class="plate"><h3>${L('scene.h')}</h3><p style="font-size:12px;color:var(--bone-dim)">${L('pv.empty')}.</p></div>`;
+    </div>` : `<div class="plate"><h3>${L('scene.h')}</h3><p style="font-size:12px;color:var(--bone-2)">${L('pv.empty')}.</p></div>`;
 
   const exportPanel = `
     <div class="plate">
@@ -363,7 +319,7 @@ function bench() {
     </div>`;
 
   const panel = tab === 'project' ? projectPanel : tab === 'export' ? exportPanel : tab === 'log' ? logPanel : tab === 'json' ? jsonPanel : scenePanel;
-  return `<div class="bench"><div class="tabs">${tabs}</div>${panel}</div>`;
+  return `<div class="bench"><div class="btabs">${tabs}</div>${panel}</div>`;
 }
 
 // ---------- ribbons ----------
@@ -390,9 +346,9 @@ function ribbons() {
         <div class="playhead" style="right:${ph.toFixed(2)}%"><i></i></div>
       </div>
     </div>
-    <div class="ribbon"><span class="rl">${L('rb.pic')}<i>PICTURE</i></span><div class="track">${pics}</div></div>
-    <div class="ribbon"><span class="rl">${L('rb.tit')}<i>TITLES</i></span><div class="track">${tits}</div></div>
-    <div class="ribbon"><span class="rl">${L('rb.snd')}<i>SOUND</i></span><div class="track"><div class="clip empty">${L('rb.sndEmpty')}</div></div></div>
+    <div class="ribbon"><span class="rl">${L('rb.pic')}<i>PICTURE</i></span><div class="rtrack">${pics}</div></div>
+    <div class="ribbon"><span class="rl">${L('rb.tit')}<i>TITLES</i></span><div class="rtrack">${tits}</div></div>
+    <div class="ribbon"><span class="rl">${L('rb.snd')}<i>SOUND</i></span><div class="rtrack"><div class="clip empty">${L('rb.sndEmpty')}</div></div></div>
   </div>`;
 }
 
@@ -407,6 +363,20 @@ function banner() {
 // ---------- pages ----------
 function editorPage() {
   return strip() + banner() + `<div class="deck">${gate()}${bench()}</div>` + ribbons();
+}
+
+function homePage() {
+  const done = S.tasks.filter((x) => x.state === 'done').length;
+  const failed = S.tasks.filter((x) => x.state === 'failed').length;
+  return `<div class="page"><h2>${t('page.home')}</h2>${banner()}
+    <div class="stat">
+      <div class="node"><div class="bd"><div class="n mono">${S.projects.length}</div><div class="s">${t('nav.projects')}</div></div></div>
+      <div class="node"><div class="bd"><div class="n mono">${done}</div><div class="s">${t('home.done')}</div></div></div>
+    </div>
+    ${failed ? `<div class="warnbox"><b>${failed}</b> ${t('home.failed')}</div>` : ''}
+    <a class="btn wide" href="#/editor" style="display:grid;place-items:center;text-decoration:none">${t('home.open')}</a>
+    <a class="btn ghost wide" href="/canvas/" style="display:grid;place-items:center;text-decoration:none">${t('home.canvas')}</a>
+  </div>`;
 }
 
 function projectsPage() {
@@ -529,8 +499,9 @@ function settingsPage() {
 // ---------- render & events ----------
 function render() {
   const settingsRoute = S.route === '/settings' || S.route === '/setup';
-  const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : settingsRoute ? settingsPage() : editorPage();
-  $('#app').innerHTML = consoleBar() + page;
+  const isEditor = S.route === '/editor';
+  const page = S.route === '/projects' ? projectsPage() : S.route === '/tasks' ? tasksPage() : settingsRoute ? settingsPage() : isEditor ? editorPage() : homePage();
+  $('#app').innerHTML = `<div class="app ${isEditor ? 'wide' : ''}">${topBar()}<main>${page}</main>${bottomTabs()}</div>`;
   if ((S.route === '/settings' || S.route === '/setup') && cloudOn() && !S.setup) loadSetup();
 }
 
