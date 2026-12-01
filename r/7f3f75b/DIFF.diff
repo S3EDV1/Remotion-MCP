@@ -1,0 +1,1061 @@
+diff --git a/README.md b/README.md
+index c42c3c7..4be6267 100644
+--- a/README.md
++++ b/README.md
+@@ -182,5 +182,30 @@ CC BY 4.0: credit the voice, the ClArTTS dataset (https://www.clartts.com/) and
+ Whether audio generated from a model trained on recordings can be used commercially is not settled by
+ either licence; the Piper project says as much. This is a description of the licences, not legal advice.
+ 
+-The node is registered as `tts-piper` with status `implemented`: the audio it produces is real, but no
+-render consumes it yet, so it is not `tested`.
++The node is registered as `tts-piper` with status `tested`: a scene with a voice is rendered with its
++audio, and a render is probed for an audio stream (see below).
++
++### A voice inside a scene
++
++A scene can carry a voice:
++
++    {"id": "s2", "type": "text", "durationSec": 2, "text": "سطر على الشاشة",
++     "audio": {"kind": "tts", "text": "الجملة اللي تتقرأ", "voice": "ar_JO-clartts-medium", "speed": 1}}
++
++Before the renderer starts, `core/audio.mjs` synthesises every voiced scene into the task's own folder
++(`data/tasks/<id>/public/audio/<scene>.wav`), writes `<scene>.wav.licence.json` beside it plus one
++`audio-licences.json` for the whole task, and sets the scene length from the WAV header plus a 0.35 s tail
++(`tailPadSec`, 0 to 5). The submitted timeline is never modified: the prepared copy is what Remotion
++renders, and `--public-dir` points at that task's folder so two renders never share an audio file.
++A scene whose declared `durationSec` disagrees with the audio is recorded as adjusted in the task record,
++and the run's `audio` field lists what was measured. If the engine or the voice is missing the task fails
++with `AUDIO_FAILED` naming the scene: a voice is never silently replaced by a silent scene.
++
++The runner ffprobes the finished MP4, and the Worker refuses to call a run done unless the file carries an
++audio stream and matches the lengths the runner measured from the WAVs (`AUDIO_MISSING`,
++`AUDIO_REPORT_MISSING`, `AUDIO_SHORT`, `DURATION_MISMATCH`).
++
++Try it: `node scripts/render.mjs --timeline timelines/voice-ar.json --ratio 9x16 --out out/voice.mp4`.
++
++Limits, plainly: nobody has listened to the output and judged the voice; `speed` is Piper's length scale
++(0.5 to 2), not a quality setting; the audio in the MP4 is AAC, muxed by Remotion's h264 render.
+diff --git a/cloud/src/index.mjs b/cloud/src/index.mjs
+index 327f531..769f1cc 100644
+--- a/cloud/src/index.mjs
++++ b/cloud/src/index.mjs
+@@ -335,9 +335,12 @@ async function renderCallback(request, env) {
+   if (String(body.sha256 || '').toLowerCase() !== String(run.video_sha256 || '').toLowerCase()) {
+     return bad('the reported sha256 does not match the upload this run accepted', 409, {code: 'SHA_MISMATCH'});
+   }
+-  // the file must be what the timeline asked for, measured by the runner's ffprobe
++  // the file must be what the timeline asked for, measured by the runner's ffprobe. A timeline with a
++  // tts-piper voice has no fixed length until the WAVs exist, so the runner sends what it measured from
++  // each WAV and the check adds those up itself.
+   const snapJson = JSON.parse(new TextDecoder().decode(snapBytes));
+-  const verdict = checkProbe(body.probe || null, {timeline: snapJson.timeline, ratio: snapJson.ratio});
++  const audio = Array.isArray(body.audio) ? body.audio.slice(0, 40) : null;
++  const verdict = checkProbe(body.probe || null, {timeline: snapJson.timeline, ratio: snapJson.ratio, audio});
+   if (!verdict.ok) {
+     const why = verdict.problems.map((p) => `${p.code}: ${p.message}`).join('; ').slice(0, 500);
+     const failed = await env.DB.prepare(`UPDATE runs SET status='failed', error_code='OUTPUT_MISMATCH', error_message=?, video_key=NULL, bytes=NULL, updated_at=? WHERE id=? AND status IN ('dispatched','running')`)
+@@ -351,7 +354,7 @@ async function renderCallback(request, env) {
+     .bind(Number(body.renderSeconds) || null, now(), runId).run();
+   if (!changed(upd)) return bad(`a ${run.status} run cannot finish`, 409, {code: 'BAD_STATE'});
+   await env.DB.prepare('INSERT INTO events (id, run_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+-    .bind(newId('evt'), runId, 'run.done', JSON.stringify({r2Key: expectedKey, bytes, probe: body.probe || null}).slice(0, 2000), now()).run();
++    .bind(newId('evt'), runId, 'run.done', JSON.stringify({r2Key: expectedKey, bytes, probe: body.probe || null, audio: audio || null}).slice(0, 2000), now()).run();
+   return json({ok: true, runId, status: 'done'});
+ }
+ 
+diff --git a/cloud/test/cloud.test.mjs b/cloud/test/cloud.test.mjs
+index 8aba8aa..cbea4e6 100644
+--- a/cloud/test/cloud.test.mjs
++++ b/cloud/test/cloud.test.mjs
+@@ -32,14 +32,14 @@ const signedPost = async (env, obj, secret = 'cb-secret') => {
+ 
+ // A run in a given state, written straight into the stand-in database so the
+ // state machine can be tested without a real dispatch.
+-async function seedRun(env, status = 'dispatched', {ageMs = 0} = {}) {
++async function seedRun(env, status = 'dispatched', {ageMs = 0, timeline = TL} = {}) {
+   const id = `run-${crypto.randomUUID()}`;
+   const prj = `prj-${crypto.randomUUID()}`;
+   const snp = `snp-${crypto.randomUUID()}`;
+   const ts = new Date(Date.now() - ageMs).toISOString();
+-  const snapBytes = new TextEncoder().encode(JSON.stringify({runId: id, projectId: prj, timeline: TL, ratio: '9x16'}));
++  const snapBytes = new TextEncoder().encode(JSON.stringify({runId: id, projectId: prj, timeline, ratio: '9x16'}));
+   await env.DB.prepare('INSERT INTO projects (id, name, timeline, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+-    .bind(prj, 'seed', JSON.stringify(TL), ts, ts).run();
++    .bind(prj, 'seed', JSON.stringify(timeline), ts, ts).run();
+   await env.BUCKET.put(`snapshots/${id}.json`, snapBytes, {});
+   await env.DB.prepare('INSERT INTO snapshots (id, project_id, r2_key, sha256, created_at) VALUES (?, ?, ?, ?, ?)')
+     .bind(snp, prj, `snapshots/${id}.json`, await sha256(snapBytes), ts).run();
+@@ -758,3 +758,46 @@ test('a probe with the wrong duration or the wrong size is refused too', async (
+     assert.ok(body.problems.some((p) => p.code === (name === 'duration' ? 'DURATION_MISMATCH' : 'DIMENSIONS_MISMATCH')), name);
+   }
+ });
++
++
++// ---- a timeline with a tts-piper voice: the Worker cannot know how long the WAV turned out, so the
++// runner reports it, and the Worker still refuses a file with no audio or no report to check it against.
++test('a voiced run is refused without the audio lengths or without an audio stream, and accepted when both are there', async () => {
++  const voiced = {
++    ...TL,
++    scenes: [...TL.scenes, {id: 'v', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'جملة تُقرأ'}}],
++  };
++  const declared = voiced.scenes.reduce((a, s) => a + s.durationSec, 0);
++  const audio = [{sceneId: 'v', audioSec: 2, finalSec: 2.35}];
++  const expected = declared - 2 + 2.35;
++  const probe = (over = {}) => ({
++    durationSec: expected, sizeBytes: 4, formatName: 'mov,mp4',
++    video: {codec: 'h264', width: 1080, height: 1920, fps: 30, frames: Math.round(expected * 30), durationSec: expected},
++    audio: over.silent ? null : {codec: 'aac', channels: 1, sampleRate: 22050, durationSec: expected},
++  });
++  const stage = async (over = {}) => {
++    const env = mkEnv();
++    const {id} = await seedRun(env, 'dispatched', {timeline: voiced});
++    const bytes = new Uint8Array([5, 6, 7]);
++    await env.BUCKET.put(`videos/${id}.mp4`, bytes, {});
++    const sha = await sha256(bytes);
++    await env.DB.prepare('UPDATE runs SET video_key = ?, video_sha256 = ? WHERE id = ?').bind(`videos/${id}.mp4`, sha, id).run();
++    const r = await signedPost(env, {runId: id, status: 'done', r2Key: `videos/${id}.mp4`, bytes: bytes.length, sha256: sha, probe: over.probe, audio: over.audio});
++    return {r, env, id};
++  };
++
++  const noReport = await stage({probe: probe()});
++  assert.equal(noReport.r.status, 409);
++  assert.ok((await noReport.r.json()).problems.some((p) => p.code === 'AUDIO_REPORT_MISSING'), 'the runner must say what it rendered');
++
++  const silent = await stage({probe: probe({silent: true}), audio});
++  assert.equal(silent.r.status, 409);
++  assert.ok((await silent.r.json()).problems.some((p) => p.code === 'AUDIO_MISSING'), 'a voiced timeline needs an audio stream');
++
++  const ok = await stage({probe: probe(), audio});
++  assert.equal(ok.r.status, 200, JSON.stringify(await ok.r.json()));
++  const row = await ok.env.DB.prepare('SELECT status FROM runs WHERE id = ?').bind(ok.id).first();
++  assert.equal(row.status, 'done');
++  const ev = await ok.env.DB.prepare("SELECT detail FROM events WHERE run_id = ? AND kind = 'run.done'").bind(ok.id).first();
++  assert.match(ev.detail, /"finalSec":2\.35/, 'the audio lengths are kept with the done event');
++});
+diff --git a/core/audio.mjs b/core/audio.mjs
+new file mode 100644
+index 0000000..326b39e
+--- /dev/null
++++ b/core/audio.mjs
+@@ -0,0 +1,165 @@
++// Scene audio: a voice request inside a scene becomes a real WAV before the renderer starts.
++//
++// A scene may carry `audio: {kind: 'tts', text, voice?, speed?}`. This module synthesises it with
++// core/piper.mjs, reads the length from the WAV header itself, puts the file where Remotion can serve
++// it (the task's own public folder), writes the licence sidecar beside it, and hands back a copy of the
++// timeline whose scene lengths follow the audio. The original timeline is never modified: a run's
++// snapshot stays exactly what was asked for, and the prepared copy only ever exists inside the task.
++import {existsSync, mkdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
++import {join} from 'node:path';
++import {EXCLUDED_VOICES, PiperError, VOICES, licenceRecord, synthesize, wavInfo, writeSidecar} from './piper.mjs';
++
++export const AUDIO_KINDS = ['tts'];
++
++export const AUDIO_LIMITS = {
++  text: 2000,
++  speed: {min: 0.5, max: 2},
++  tailPadSec: {min: 0, max: 5, default: 0.35},
++  sceneSec: {min: 0.5, max: 60},
++};
++
++export const DEFAULT_VOICE = 'ar_JO-clartts-medium';
++
++export const round3 = (n) => Math.round(n * 1000) / 1000;
++
++// The frames a scene takes, using the same arithmetic as src/Main.tsx (Math.round(sec * fps)).
++export const sceneFrames = (sec, fps) => Math.round(Number(sec) * fps);
++export const timelineFrames = (timeline, fps) =>
++  (timeline?.scenes || []).reduce((a, s) => a + sceneFrames(Number(s?.durationSec) || 0, fps), 0);
++
++// What a scene is asking for, or null when it asks for nothing. Kept pure so the validator, the
++// renderer and the tests all read a scene the same way.
++export function audioRequest(scene) {
++  const a = scene?.audio;
++  if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
++  if (a.kind !== 'tts') return null;
++  const tail = Number(a.tailPadSec);
++  return {
++    text: String(a.text ?? '').replace(/\s+/g, ' ').trim(),
++    voiceId: a.voice || DEFAULT_VOICE,
++    speed: Number(a.speed) || 1,
++    tailPadSec: Number.isFinite(tail) ? Math.min(AUDIO_LIMITS.tailPadSec.max, Math.max(AUDIO_LIMITS.tailPadSec.min, tail)) : AUDIO_LIMITS.tailPadSec.default,
++  };
++}
++
++export const hasAudio = (timeline) => (timeline?.scenes || []).some((s) => !!audioRequest(s));
++
++// Prepare every voice in a timeline, inside the task's own folder.
++//   dir      the task folder (data/tasks/<id>)
++//   timeline the timeline as it was submitted; not modified
++// Returns {timeline, publicDir, licencesPath, audio}; `publicDir` is null when nothing is voiced.
++export async function prepareAudio({dir, timeline, synthesizeImpl = synthesize, voices = VOICES} = {}) {
++  const scenes = Array.isArray(timeline?.scenes) ? timeline.scenes : [];
++  const fps = Number(timeline?.meta?.fps) || 30;
++  if (!scenes.some((s) => audioRequest(s))) {
++    return {timeline, publicDir: null, licencesPath: null, audio: null};
++  }
++  if (!dir) throw new PiperError('AUDIO_NO_TASK_DIR', 'a voiced timeline needs the task folder to write the audio into');
++
++  const publicDir = join(dir, 'public');
++  const audioDir = join(publicDir, 'audio');
++  mkdirSync(audioDir, {recursive: true});
++
++  const prepared = [];
++  const records = [];
++  const preparedScenes = [];
++
++  for (const scene of scenes) {
++    const req = audioRequest(scene);
++    if (!req) {
++      preparedScenes.push(scene);
++      continue;
++    }
++    const file = `${scene.id}.wav`;
++    const wavPath = join(audioDir, file);
++    let result;
++    try {
++      result = await synthesizeImpl({text: req.text, voiceId: req.voiceId, speed: req.speed, outPath: wavPath, voices});
++    } catch (e) {
++      throw new PiperError('AUDIO_FAILED', `scene ${scene.id} could not be voiced: ${e?.message || e}`, {
++        sceneId: scene.id, cause: e?.code || null, detail: e?.detail || null,
++      });
++    }
++    if (!existsSync(wavPath)) {
++      throw new PiperError('AUDIO_FAILED', `scene ${scene.id}: the engine reported success but wrote no WAV`, {sceneId: scene.id, cause: 'AUDIO_NO_FILE'});
++    }
++    // The length comes from the file, not from the engine's word and not from the timeline's guess.
++    let info;
++    try {
++      info = wavInfo(readFileSync(wavPath));
++    } catch (e) {
++      throw new PiperError('AUDIO_FAILED', `scene ${scene.id}: the generated file is not a usable WAV (${e?.message || e})`, {sceneId: scene.id, cause: e?.code || null});
++    }
++    const sidecarPath = writeSidecar(result, `${wavPath}.licence.json`);
++    const declaredSec = Number(scene.durationSec) || 0;
++    const finalSec = Math.max(AUDIO_LIMITS.sceneSec.min, Math.min(AUDIO_LIMITS.sceneSec.max, round3(info.durationSec + req.tailPadSec)));
++    const record = {
++      sceneId: scene.id,
++      declaredSec,
++      audioSec: info.durationSec,
++      tailPadSec: req.tailPadSec,
++      finalSec,
++      frames: sceneFrames(finalSec, fps),
++      adjusted: Math.abs(declaredSec - finalSec) > 1 / fps,
++      file: `audio/${file}`,
++      sidecar: `${file}.licence.json`,
++      bytes: statSync(wavPath).size,
++      sampleRate: info.sampleRate,
++      channels: info.channels,
++      voice: result.voice.id,
++      licence: result.voice.licence,
++      licenceUrl: result.voice.licenceUrl || null,
++      attribution: result.attribution,
++      record: licenceRecord(result),
++    };
++    prepared.push(record);
++    records.push(record.record);
++    preparedScenes.push({
++      ...scene,
++      durationSec: finalSec,
++      audio: {
++        kind: 'tts',
++        src: `audio/${file}`,
++        durationSec: info.durationSec,
++        voice: result.voice.id,
++        licence: result.voice.licence,
++        licenceUrl: result.voice.licenceUrl || null,
++        attribution: result.attribution,
++      },
++    });
++  }
++
++  const outTimeline = {...timeline, scenes: preparedScenes};
++  const licencesPath = join(dir, 'audio-licences.json');
++  const licences = {
++    kind: 'audio-licences',
++    generatedAt: new Date().toISOString(),
++    fps,
++    attribution: [...new Set(prepared.map((r) => r.attribution))],
++    engine: {name: 'Piper', licence: 'GPL-3.0-or-later', note: 'installed at runtime, not distributed with this repo'},
++    scenes: prepared.map((r) => ({
++      sceneId: r.sceneId, file: r.file, sidecar: r.sidecar, voice: r.voice, licence: r.licence,
++      licenceUrl: r.licenceUrl, attribution: r.attribution, audioSec: r.audioSec, finalSec: r.finalSec,
++      record: r.record,
++    })),
++  };
++  writeFileSync(licencesPath, JSON.stringify(licences, null, 2));
++
++  return {
++    timeline: outTimeline,
++    publicDir,
++    licencesPath,
++    audio: {
++      scenes: prepared,
++      adjusted: prepared.filter((r) => r.adjusted).map((r) => ({sceneId: r.sceneId, declaredSec: r.declaredSec, finalSec: r.finalSec})),
++      attribution: licences.attribution,
++      licencesPath,
++      framesTotal: timelineFrames(outTimeline, fps),
++    },
++  };
++}
++
++// Voices the renderer may offer: the checked ones, and why the others are left out.
++export function offeredVoices(voices = VOICES) {
++  return {offered: Object.keys(voices), excluded: EXCLUDED_VOICES};
++}
+diff --git a/core/nodes.mjs b/core/nodes.mjs
+index 5f7814f..1c1d8c3 100644
+--- a/core/nodes.mjs
++++ b/core/nodes.mjs
+@@ -32,9 +32,9 @@ export const NODE_TYPES = [
+    params: {fit: 'string', crop: 'string', focus: 'string'}},
+   {id: 'arabic-typography-fixer', ar: 'مظبّط الخط العربي', input: 'scenes', output: 'scenes+report', status: 'registered',
+    params: {font: 'string', maxLineChars: 'number'}},
+-  {id: 'tts-piper', ar: 'توليد صوت · Piper', input: 'text', output: 'audio', status: 'implemented',
++  {id: 'tts-piper', ar: 'توليد صوت · Piper', input: 'text', output: 'audio', status: 'tested',
+    params: {voice: 'string', speed: 'number', text: 'string'},
+-   note: 'core/piper.mjs: the engine (GPL-3.0-or-later) is installed at runtime and the voice model (CC BY 4.0) is downloaded at runtime and checksum-verified; attribution is recorded with the audio. Not yet consumed by the renderer, so not "tested"'},
++   note: 'core/piper.mjs plus core/audio.mjs: a scene with audio {kind:"tts"} is voiced before the render, the WAV header sets the scene length, and the licence sidecar stays in the task folder. Tested with a fake engine (including a real render whose MP4 is probed for an audio stream) and once with the real engine; nobody has listened to the output yet'},
+   {id: 'audio-upload', ar: 'رفع تعليق صوتي', input: 'file', output: 'audio', status: 'registered',
+    params: {trimStartSec: 'number', level: 'number'}},
+   {id: 'captions-from-script', ar: 'ترجمة من السكريبت', input: 'script', output: 'captions', status: 'planned',
+diff --git a/core/probe.mjs b/core/probe.mjs
+index 227e684..2e9c917 100644
+--- a/core/probe.mjs
++++ b/core/probe.mjs
+@@ -1,6 +1,7 @@
+ // What the finished file actually is, checked against what the timeline asked for.
+ // The runner reads it with ffprobe; the Worker compares it before a run may be called done.
+ // Pure functions here, so the comparison is tested without a renderer or ffprobe.
++import {audioRequest} from './audio.mjs';
+ 
+ export const DIMENSIONS = {
+   '9x16': {width: 1080, height: 1920},
+@@ -46,12 +47,37 @@ export function parseProbe(json) {
+ 
+ export const toleranceFor = (expectedSec) => Math.max(1.5, expectedSec * 0.05);
+ 
++// How long the file should be. A scene that asks for a voice has no fixed length until the WAV exists,
++// so the runner reports what it measured from each WAV and this adds it up: voiced scenes use the
++// reported length, every other scene uses the duration the timeline declared.
++// Returns the total and the ids of the scenes that carry speech.
++export function expectedSeconds({timeline, audio = null}) {
++  const reported = new Map();
++  for (const a of Array.isArray(audio) ? audio : []) {
++    if (a && typeof a.sceneId === 'string') reported.set(a.sceneId, Number(a.finalSec));
++  }
++  const scenes = Array.isArray(timeline?.scenes) ? timeline.scenes : [];
++  let total = 0;
++  const voiced = [];
++  for (const s of scenes) {
++    if (audioRequest(s)) {
++      voiced.push(s.id);
++      const v = reported.get(s.id);
++      total += Number.isFinite(v) && v > 0 ? v : Number(s?.durationSec) || 0;
++    } else {
++      total += Number(s?.durationSec) || 0;
++    }
++  }
++  return {total, voiced};
++}
++
+ // Compare a probe against the timeline and ratio the run was created from.
+-export function checkProbe(probe, {timeline, ratio}) {
++// `audio` is what the runner measured from the WAVs it generated, one {sceneId, finalSec} per voiced
++// scene; without it a timeline that asks for speech cannot be checked, so that is a refusal too.
++export function checkProbe(probe, {timeline, ratio, audio = null}) {
+   const problems = [];
+   if (!probe) return {ok: false, problems: [{code: 'PROBE_MISSING', message: 'the runner sent no ffprobe data'}]};
+-  const scenes = Array.isArray(timeline?.scenes) ? timeline.scenes : [];
+-  const expectedSec = scenes.reduce((a, s) => a + (Number(s?.durationSec) || 0), 0);
++  const {total: expectedSec, voiced} = expectedSeconds({timeline, audio});
+   const tol = toleranceFor(expectedSec);
+   if (probe.durationSec == null) problems.push({code: 'PROBE_NO_DURATION', message: 'the file reports no duration'});
+   else if (expectedSec > 0 && Math.abs(probe.durationSec - expectedSec) > tol) {
+@@ -66,8 +92,18 @@ export function checkProbe(probe, {timeline, ratio}) {
+   if (probe.video?.fps && Math.abs(probe.video.fps - fps) > 0.01) {
+     problems.push({code: 'FPS_MISMATCH', message: `the file is ${probe.video.fps}fps, the timeline is ${fps}fps`, expected: fps, actual: probe.video.fps});
+   }
+-  // audio is optional, but when the timeline has a voice scene the file must carry audio
+-  const wantsAudio = scenes.some((s) => s?.audio || s?.voice || s?.type === 'voice');
+-  if (wantsAudio && !probe.audio) problems.push({code: 'AUDIO_MISSING', message: 'the timeline asks for a voice and the file has no audio stream'});
++  // Audio is optional, but a scene with a tts-piper voice (audio.kind === 'tts') means the file must
++  // carry an audio stream, and the runner must have reported the length it rendered each voice at.
++  if (voiced.length) {
++    if (!Array.isArray(audio)) {
++      problems.push({code: 'AUDIO_REPORT_MISSING', message: `the timeline asks for a voice in ${voiced.join(', ')} and the runner sent no audio lengths to check the file against`});
++    }
++    if (!probe.audio) problems.push({code: 'AUDIO_MISSING', message: `the timeline asks for a voice in ${voiced.join(', ')} and the file has no audio stream`});
++    // The audio stream spans the whole file (Remotion pads the gaps with silence), so a stream that
++    // stops short means the voice was cut off.
++    else if (probe.audio.durationSec != null && probe.audio.durationSec + 0.25 < expectedSec) {
++      problems.push({code: 'AUDIO_SHORT', message: `the audio stream is ${probe.audio.durationSec}s but the file should run ${expectedSec.toFixed(2)}s`, expected: expectedSec, actual: probe.audio.durationSec});
++    }
++  }
+   return {ok: problems.length === 0, problems};
+ }
+diff --git a/core/render.mjs b/core/render.mjs
+index 90e1227..8f244ee 100644
+--- a/core/render.mjs
++++ b/core/render.mjs
+@@ -3,7 +3,8 @@
+ import {spawn} from 'node:child_process';
+ import {createWriteStream, existsSync, statSync} from 'node:fs';
+ import {join} from 'node:path';
+-import {ROOT, taskDir, updateTask} from './store.mjs';
++import {ROOT, atomicWriteJson, readJson, taskDir, updateTask} from './store.mjs';
++import {prepareAudio, timelineFrames} from './audio.mjs';
+ 
+ const PROGRESS = /Rendered\s+(\d+)\/(\d+)/;
+ 
+@@ -29,8 +30,46 @@ export function compositionId(ratio) {
+   return `Main-${ratio}`;
+ }
+ 
++// The render command for one task. A task that carries a voice gets its own public folder: generated
++// audio is served from there, never from a shared path that two renders could write at the same time.
++export function buildRenderArgs({propsPath, outPath, ratio, publicDir}) {
++  const args = [
++    'remotion', 'render', 'src/index.ts', compositionId(ratio), outPath,
++    `--props=${propsPath}`, '--codec=h264', '--overwrite', '--bundle-cache=false',
++  ];
++  if (publicDir) args.push(`--public-dir=${publicDir}`);
++  return args;
++}
++
++// Everything that has to happen before Remotion starts: voices synthesised, scene lengths taken from
++// the WAV files, props written. The timeline as submitted (project.json) is the source and is never
++// rewritten; props.json is the derived copy the renderer reads.
++export async function prepareRenderInputs({task, dir = taskDir(task.id), prepare = prepareAudio}) {
++  const submitted = readJson(join(dir, 'project.json'))?.timeline ?? readJson(join(dir, 'props.json'))?.timeline ?? null;
++  if (!submitted) {
++    return {ok: false, error: {code: 'TIMELINE_MISSING', message: 'this task folder has no project.json or props.json to render'}};
++  }
++  let prep;
++  try {
++    prep = await prepare({dir, timeline: submitted});
++  } catch (e) {
++    return {ok: false, error: {code: e?.code || 'AUDIO_FAILED', message: String(e?.message || e), sceneId: e?.sceneId ?? null, cause: e?.cause ?? null}};
++  }
++  const propsPath = join(dir, 'props.json');
++  atomicWriteJson(propsPath, {timeline: prep.timeline});
++  const fps = Number(prep.timeline?.meta?.fps) || 30;
++  return {
++    ok: true,
++    propsPath,
++    timeline: prep.timeline,
++    publicDir: prep.publicDir || null,
++    audio: prep.audio || null,
++    framesTotal: timelineFrames(prep.timeline, fps),
++  };
++}
++
+ // Render a task that is already marked running. Resolves with the final task record.
+-export async function renderTask(task, {onProgress} = {}) {
++export async function renderTask(task, {onProgress, prepare = prepareAudio} = {}) {
+   // Serialised before the spawn below: see ensureBrowserOnce.
+   try {
+     await ensureBrowserOnce();
+@@ -40,18 +79,38 @@ export async function renderTask(task, {onProgress} = {}) {
+     console.error('[render] browser preflight failed:', e?.message || e);
+   }
+   const dir = taskDir(task.id);
+-  const propsPath = join(dir, 'props.json');
+   const outPath = task.outputPath;
+   const log = createWriteStream(task.logPath, {flags: 'a'});
++  const startedAt = Date.now();
++
++  // Voices first. A scene that asks for speech either gets a real WAV whose length sets the scene, or
++  // the task fails with the reason; a missing engine never leaves a silent scene behind.
++  const prep = await prepareRenderInputs({task, dir, prepare});
++  if (!prep.ok) {
++    log.write(`\n[audio] ${prep.error.code}: ${prep.error.message}\n`);
++    log.end();
++    return updateTask(task.id, {
++      state: 'failed', finishedAt: new Date().toISOString(),
++      error: prep.error, renderSeconds: Math.round((Date.now() - startedAt) / 1000),
++    });
++  }
++  if (prep.audio) {
++    log.write(`\n[audio] ${prep.audio.scenes.length} voice scene(s); ${prep.audio.licencesPath}\n`);
++    updateTask(task.id, {
++      framesTotal: prep.framesTotal,
++      audio: {
++        scenes: prep.audio.scenes.map((s) => ({sceneId: s.sceneId, audioSec: s.audioSec, finalSec: s.finalSec, adjusted: s.adjusted, licence: s.licence})),
++        adjusted: prep.audio.adjusted,
++        licencesPath: prep.audio.licencesPath,
++      },
++    });
++  }
++
+   // --bundle-cache=false on purpose: Remotion's bundle cache is a shared folder,
+   // and two renders started at the same time can read a half-written bundle from
+   // it. That is the real cause of the one-off failure in the two-concurrent-renders
+   // test, not timing. Bundling per render costs a few seconds and removes the race.
+-  const args = [
+-    'remotion', 'render', 'src/index.ts', compositionId(task.ratio), outPath,
+-    `--props=${propsPath}`, '--codec=h264', '--overwrite', '--bundle-cache=false',
+-  ];
+-  const startedAt = Date.now();
++  const args = buildRenderArgs({propsPath: prep.propsPath, outPath, ratio: task.ratio, publicDir: prep.publicDir});
+   log.write(`\n$ npx ${args.join(' ')}\n`);
+ 
+   return new Promise((resolve) => {
+@@ -66,7 +125,7 @@ export async function renderTask(task, {onProgress} = {}) {
+       const re = new RegExp(PROGRESS.source, 'g');
+       while ((m = re.exec(s))) {
+         const done = Number(m[1]);
+-        const total = Number(m[2]) || task.framesTotal || 0;
++        const total = Number(m[2]) || prep.framesTotal || task.framesTotal || 0;
+         const progress = total ? Math.min(99, Math.round((done / total) * 100)) : 0;
+         const now = Date.now();
+         if (now - lastWrite > 700) {
+diff --git a/core/validate.mjs b/core/validate.mjs
+index bff1a67..340aa55 100644
+--- a/core/validate.mjs
++++ b/core/validate.mjs
+@@ -1,4 +1,6 @@
+ // Full timeline validation. Every problem names the field and the reason.
++import {AUDIO_KINDS, AUDIO_LIMITS, DEFAULT_VOICE} from './audio.mjs';
++import {EXCLUDED_VOICES, VOICES} from './piper.mjs';
+ // Returns {ok, problems:[{severity, code, field, message}]}. ok === no errors.
+ export const RATIOS = ['9x16', '16x9', '1x1', '4x5'];
+ export const RATIO_KEYS = ['9:16', '16:9', '1:1', '4:5'];
+@@ -20,7 +22,8 @@ const ID = /^[A-Za-z0-9_-]{1,40}$/;
+ const THEME_KEYS = ['bg1', 'bg2', 'accent', 'text', 'muted'];
+ const META_KEYS = ['title', 'lang', 'dir', 'fps'];
+ const TOP_KEYS = ['meta', 'theme', 'scenes'];
+-const SCENE_KEYS = ['id', 'type', 'durationSec', 'kicker', 'text', 'textByRatio', 'items'];
++const SCENE_KEYS = ['id', 'type', 'durationSec', 'kicker', 'text', 'textByRatio', 'items', 'audio'];
++const AUDIO_KEYS = ['kind', 'text', 'voice', 'speed', 'tailPadSec'];
+ 
+ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+ const isStr = (v) => typeof v === 'string' && v.trim().length > 0;
+@@ -124,6 +127,37 @@ export function validateTimeline(tl) {
+         else if (textLimit && v.length > textLimit) err('SCENE_RATIO_TEXT_TOO_LONG', `${at}.textByRatio.${k}`, `${at}.textByRatio.${k} is ${v.length} characters, the limit is ${textLimit}`);
+       }
+     }
++    // audio: the voice for this scene. Checked here so a bad request is refused before a render
++    // starts; the length of the generated WAV is what the renderer uses for durationSec.
++    if (s.audio !== undefined) {
++      const a = s.audio;
++      if (!isObj(a)) err('SCENE_AUDIO_TYPE', `${at}.audio`, `${at}.audio must be an object such as {"kind":"tts","text":"..."}`);
++      else {
++        if (!AUDIO_KINDS.includes(a.kind)) {
++          err('SCENE_AUDIO_KIND', `${at}.audio.kind`, `${at}.audio.kind is ${JSON.stringify(a.kind)}, it must be ${AUDIO_KINDS.map((k) => `"${k}"`).join(' or ')} (the only node the renderer can voice today)`);
++        }
++        if (!isStr(a.text)) err('SCENE_AUDIO_TEXT_MISSING', `${at}.audio.text`, `${at}.audio.text is required: it is the line the voice speaks`);
++        else if (a.text.length > AUDIO_LIMITS.text) err('SCENE_AUDIO_TEXT_TOO_LONG', `${at}.audio.text`, `${at}.audio.text is ${a.text.length} characters, the limit for one scene is ${AUDIO_LIMITS.text}`);
++        if (a.voice !== undefined) {
++          if (typeof a.voice !== 'string' || a.voice.trim() === '') err('SCENE_AUDIO_VOICE_TYPE', `${at}.audio.voice`, `${at}.audio.voice must be a voice id`);
++          else if (!VOICES[a.voice]) {
++            const excluded = EXCLUDED_VOICES[a.voice] ? `; ${a.voice} is excluded because ${EXCLUDED_VOICES[a.voice]}` : '';
++            err('SCENE_AUDIO_VOICE_UNSUPPORTED', `${at}.audio.voice`, `${at}.audio.voice is ${JSON.stringify(a.voice)}; offered: ${Object.keys(VOICES).join(', ') || DEFAULT_VOICE}${excluded}`);
++          }
++        }
++        if (a.speed !== undefined) {
++          const sp = a.speed;
++          if (typeof sp !== 'number' || !Number.isFinite(sp)) err('SCENE_AUDIO_SPEED_TYPE', `${at}.audio.speed`, `${at}.audio.speed is ${JSON.stringify(sp)}, it must be a number between ${AUDIO_LIMITS.speed.min} and ${AUDIO_LIMITS.speed.max}`);
++          else if (sp < AUDIO_LIMITS.speed.min || sp > AUDIO_LIMITS.speed.max) err('SCENE_AUDIO_SPEED_RANGE', `${at}.audio.speed`, `${at}.audio.speed is ${sp}, the allowed range is ${AUDIO_LIMITS.speed.min} to ${AUDIO_LIMITS.speed.max}`);
++        }
++        if (a.tailPadSec !== undefined) {
++          const tp = a.tailPadSec;
++          if (typeof tp !== 'number' || !Number.isFinite(tp)) err('SCENE_AUDIO_TAIL_TYPE', `${at}.audio.tailPadSec`, `${at}.audio.tailPadSec is ${JSON.stringify(tp)}, it must be a number of seconds`);
++          else if (tp < AUDIO_LIMITS.tailPadSec.min || tp > AUDIO_LIMITS.tailPadSec.max) err('SCENE_AUDIO_TAIL_RANGE', `${at}.audio.tailPadSec`, `${at}.audio.tailPadSec is ${tp}, the allowed range is ${AUDIO_LIMITS.tailPadSec.min} to ${AUDIO_LIMITS.tailPadSec.max} seconds`);
++        }
++        for (const k of Object.keys(a)) if (!AUDIO_KEYS.includes(k)) warn('UNKNOWN_AUDIO_FIELD', `${at}.audio.${k}`, `unknown audio field "${at}.audio.${k}" is ignored`);
++      }
++    }
+     for (const k of Object.keys(s)) if (!SCENE_KEYS.includes(k)) warn('UNKNOWN_SCENE_FIELD', `${at}.${k}`, `unknown scene field "${at}.${k}" is ignored`);
+   });
+ 
+diff --git a/scripts/cloud-render.mjs b/scripts/cloud-render.mjs
+index 1b30b0a..c1004f1 100644
+--- a/scripts/cloud-render.mjs
++++ b/scripts/cloud-render.mjs
+@@ -105,13 +105,17 @@ async function renderRunInner(runId, ratioFromRun) {
+   const final = await renderTask({...task, state: 'running'}, {onProgress: ({progress}) => { if (progress - last >= 20) { last = progress; report(runId, {status: 'running', progress}); } }});
+   if (final.state !== 'done') return fail(final.error?.code || 'RENDER_FAILED', final.error?.message || 'render failed');
+ 
++  // what the renderer measured from each generated WAV, so the Worker can add up the length the file
++  // should have (a voiced scene has no fixed length in the snapshot)
++  const audio = final.audio?.scenes?.map((s) => ({sceneId: s.sceneId, audioSec: s.audioSec, finalSec: s.finalSec})) || null;
++
+   let probe;
+   try {
+     probe = await probeFile(task.outputPath);
+   } catch (e) {
+     return fail(e.code || 'PROBE_FAILED', e.message);
+   }
+-  const verdict = checkProbe(probe, {timeline: snap.timeline, ratio: snap.ratio || ratio});
++  const verdict = checkProbe(probe, {timeline: snap.timeline, ratio: snap.ratio || ratio, audio});
+   if (!verdict.ok) return fail('OUTPUT_MISMATCH', verdict.problems.map((p) => `${p.code}: ${p.message}`).join('; '));
+   console.log('probe', JSON.stringify({durationSec: probe.durationSec, size: probe.sizeBytes, fps: probe.video?.fps, codec: probe.video?.codec, audio: probe.audio?.codec || null}));
+ 
+@@ -121,7 +125,7 @@ async function renderRunInner(runId, ratioFromRun) {
+   if (up.status === 413) return fail('UPLOAD_TOO_BIG', 'the Worker refused the MP4: it is over the deployment size cap');
+   if (!up.ok) return fail('UPLOAD_FAILED', `upload returned ${up.status}`);
+   const {r2Key} = await up.json();
+-  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds, probe});
++  return report(runId, {status: 'done', r2Key, bytes: bytes.length, sha256: sha, renderSeconds: final.renderSeconds, probe, audio});
+ }
+ 
+ const loopArg = process.argv.indexOf('--loop');
+diff --git a/scripts/render.mjs b/scripts/render.mjs
+index fd88fcb..0c07f94 100644
+--- a/scripts/render.mjs
++++ b/scripts/render.mjs
+@@ -33,7 +33,14 @@ if (final.state !== 'done') fail(final.error || {code: 'RENDER_FAILED', message:
+ if (a.out) {
+   mkdirSync(dirname(a.out), {recursive: true});
+   copyFileSync(final.outputPath, a.out);
++  // the licence record for any generated voice travels with the copy of the video
++  if (final.audio?.licencesPath) copyFileSync(final.audio.licencesPath, a.out.replace(/\.mp4$/i, '') + '.licences.json');
+ }
+-const seconds = tl.scenes.reduce((s, x) => s + x.durationSec, 0);
+-const result = {ok: true, taskId: final.id, out: a.out || final.outputPath, ratio: a.ratio, bytes: final.bytes, videoSeconds: seconds, renderSeconds: final.renderSeconds};
++// the real length of the file is the prepared one: a voiced scene is as long as its WAV, not as long as
++// the timeline guessed, so the declared total is only right for a silent timeline.
++const seconds = final.audio?.scenes?.length
++  ? tl.scenes.reduce((s, x) => s + (final.audio.scenes.find((v) => v.sceneId === x.id)?.finalSec ?? x.durationSec), 0)
++  : tl.scenes.reduce((s, x) => s + x.durationSec, 0);
++const result = {ok: true, taskId: final.id, out: a.out || final.outputPath, ratio: a.ratio, bytes: final.bytes, videoSeconds: Number(seconds.toFixed(3)), renderSeconds: final.renderSeconds,
++  audio: final.audio ? {scenes: final.audio.scenes, adjusted: final.audio.adjusted, licences: final.audio.licencesPath} : null};
+ console.log(a.json ? JSON.stringify(result) : `Done: ${result.out} (${result.videoSeconds}s video, ${result.renderSeconds}s render)`);
+diff --git a/src/Main.tsx b/src/Main.tsx
+index f70f879..8ccd875 100644
+--- a/src/Main.tsx
++++ b/src/Main.tsx
+@@ -1,5 +1,5 @@
+ import React from 'react';
+-import {AbsoluteFill, Sequence, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
++import {AbsoluteFill, Audio, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
+ import {loadFont} from '@remotion/google-fonts/Cairo';
+ import type {Props, Scene, Timeline} from './types';
+ import type {Template} from './templates';
+@@ -73,6 +73,9 @@ export const Main: React.FC<Props & {template: Template}> = ({timeline, template
+         const dur = Math.round(sc.durationSec * fps);
+         const el = (
+           <Sequence key={sc.id} from={from} durationInFrames={dur}>
++            {/* The voice starts where its scene starts. src is filled in by the renderer, which
++                writes the WAV into the task's own public folder and sets the scene length from it. */}
++            {sc.audio?.src ? <Audio src={staticFile(sc.audio.src)} /> : null}
+             <SceneView scene={sc} tl={timeline} t={template} frames={dur} />
+           </Sequence>
+         );
+diff --git a/src/types.ts b/src/types.ts
+index 63599c7..ba83a81 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -1,3 +1,17 @@
++export type SceneAudio = {
++  kind: 'tts';
++  /** The line the voice speaks. Required when the scene is submitted. */
++  text?: string;
++  voice?: string;
++  speed?: number;
++  /** Filled in by the renderer: the WAV inside the task's own public folder, e.g. "audio/s1.wav". */
++  src?: string;
++  /** Length read from the WAV header, in seconds. */
++  durationSec?: number;
++  licence?: string;
++  licenceUrl?: string;
++  attribution?: string;
++};
+ export type Scene = {
+   id: string;
+   durationSec: number;
+@@ -7,6 +21,8 @@ export type Scene = {
+   /** Optional shorter text per ratio key, e.g. {"1:1": "..."} */
+   textByRatio?: Partial<Record<'9:16' | '16:9' | '1:1' | '4:5', string>>;
+   items?: string[];
++  /** A voice for this scene. The renderer synthesises it and the audio length drives durationSec. */
++  audio?: SceneAudio;
+ };
+ export type Timeline = {
+   meta: {title: string; lang: string; dir: 'rtl' | 'ltr'; fps: number};
+diff --git a/tests/audio.test.mjs b/tests/audio.test.mjs
+new file mode 100644
+index 0000000..09143e5
+--- /dev/null
++++ b/tests/audio.test.mjs
+@@ -0,0 +1,245 @@
++// Scene audio, from a tts-piper request to a real MP4 with an audio stream.
++//
++// The engine here is a fake that writes a known WAV, so these tests run with no Piper installed: the
++// point is the wiring (WAV written, length read from the header, scene length follows, licence sidecar
++// kept, props rewritten, --public-dir passed, ffprobe sees audio), not the voice quality. One test does
++// a real Remotion render, because the only proof that the audio reaches the MP4 is a rendered MP4.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {execFile} from 'node:child_process';
++import {createHash} from 'node:crypto';
++import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {promisify} from 'node:util';
++
++const execFileP = promisify(execFile);
++const dir = mkdtempSync(join(tmpdir(), 'audio-test-'));
++process.env.RMCP_DATA_DIR = join(dir, 'data');
++
++// a real 16-bit mono WAV, so wavInfo and Remotion both read a real file
++function wav(seconds = 1, rate = 22050) {
++  const samples = Math.round(seconds * rate);
++  const data = Buffer.alloc(samples * 2);
++  for (let i = 0; i < samples; i++) data.writeInt16LE(Math.round(Math.sin(i / 12) * 7000), i * 2);
++  const h = Buffer.alloc(44);
++  h.write('RIFF', 0, 'ascii'); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8, 'ascii');
++  h.write('fmt ', 12, 'ascii'); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
++  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
++  h.write('data', 36, 'ascii'); h.writeUInt32LE(data.length, 40);
++  return Buffer.concat([h, data]);
++}
++
++// the fake engine: reads the text on stdin, writes the WAV it was told to, fails when the text says FAIL
++const fakeEngine = (() => {
++  const p = join(dir, 'fake-piper');
++  writeFileSync(p, `#!/usr/bin/env node
++const fs = require('node:fs');
++const args = process.argv.slice(2);
++if (args.includes('--version')) { process.stdout.write('1.8.0'); return; }
++const out = args[args.indexOf('--output_file') + 1];
++let text = '';
++process.stdin.on('data', (d) => { text += d; });
++process.stdin.on('end', () => {
++  if (text.includes('FAIL')) { process.stderr.write('boom'); process.exit(3); }
++  fs.writeFileSync(out, Buffer.from(process.env.FAKE_WAV_HEX, 'hex'));
++});
++`);
++  chmodSync(p, 0o755);
++  return p;
++})();
++
++const modelDir = join(dir, 'models');
++mkdirSync(modelDir, {recursive: true});
++process.env.RMCP_PIPER_BIN = fakeEngine;
++process.env.RMCP_PIPER_MODEL_DIR = modelDir;
++process.env.FAKE_WAV_HEX = wav(1).toString('hex');
++
++// one fake voice, recorded the same way a real one is: size, checksum, licence, dataset
++const fakeVoiceId = 'fake-voice';
++const modelBytes = Buffer.from('a stand-in model for the audio tests');
++writeFileSync(join(modelDir, 'fake.onnx'), modelBytes);
++writeFileSync(join(modelDir, 'fake.onnx.json'), '{}');
++const FAKE_VOICES = {
++  [fakeVoiceId]: {
++    file: 'fake.onnx', config: 'fake.onnx.json', bytes: modelBytes.length,
++    sha256: createHash('sha256').update(modelBytes).digest('hex'),
++    lang: 'ar', label: 'fake', licence: 'CC BY 4.0',
++    licenceUrl: 'https://creativecommons.org/licenses/by/4.0/',
++    dataset: {name: 'FakeSet', url: 'https://example.test/fakeset'},
++    attribution: 'Voice: fake (FakeSet, https://example.test/fakeset), CC BY 4.0 · Engine: Piper (GPL-3.0-or-later)',
++    minEngine: '1.5.0', url: '',
++  },
++};
++
++const {prepareAudio, audioRequest, timelineFrames, AUDIO_LIMITS} = await import('../core/audio.mjs');
++const {validateTimeline} = await import('../core/validate.mjs');
++const {prepareRenderInputs, buildRenderArgs, renderTask} = await import('../core/render.mjs');
++const store = await import('../core/store.mjs');
++
++const base = (over = {}) => ({
++  meta: {title: 'اختبار الصوت', lang: 'ar', dir: 'rtl', fps: 30, ...(over.meta || {})},
++  theme: {bg1: '#0b1020', bg2: '#1b2a55', accent: '#5eead4', text: '#ffffff', muted: '#b6c2e2', ...(over.theme || {})},
++  scenes: over.scenes ?? [
++    {id: 's1', type: 'title', durationSec: 3, text: 'عنوان'},
++    {id: 's2', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'هذه الجملة تُقرأ بصوت مسموع'}},
++  ],
++});
++// the same timeline, but pointing at the fake voice the fake engine can actually produce
++const fakeTl = (over = {}) => base({...over, scenes: (over.scenes ?? base().scenes).map((s) => (s.audio ? {...s, audio: {...s.audio, voice: fakeVoiceId}} : s))});
++const codes = (tl) => validateTimeline(tl).problems.filter((p) => p.severity === 'error').map((p) => p.code);
++const prepare = (args) => prepareAudio({...args, voices: FAKE_VOICES});
++
++test('validation: a tts-piper scene is accepted, and every bad field is refused by name', () => {
++  assert.equal(validateTimeline(base()).ok, true);
++  const cases = [
++    ['audio not an object', {audio: 'a.wav'}, 'SCENE_AUDIO_TYPE', 'scenes[0].audio'],
++    ['kind the renderer cannot voice', {audio: {kind: 'mp3', text: 'أ'}}, 'SCENE_AUDIO_KIND', 'scenes[0].audio.kind'],
++    ['no text to speak', {audio: {kind: 'tts'}}, 'SCENE_AUDIO_TEXT_MISSING', 'scenes[0].audio.text'],
++    ['text too long for one scene', {audio: {kind: 'tts', text: 'ا'.repeat(AUDIO_LIMITS.text + 1)}}, 'SCENE_AUDIO_TEXT_TOO_LONG', 'scenes[0].audio.text'],
++    ['speed out of range', {audio: {kind: 'tts', text: 'أ', speed: 4}}, 'SCENE_AUDIO_SPEED_RANGE', 'scenes[0].audio.speed'],
++    ['speed not a number', {audio: {kind: 'tts', text: 'أ', speed: 'fast'}}, 'SCENE_AUDIO_SPEED_TYPE', 'scenes[0].audio.speed'],
++    ['tail pad out of range', {audio: {kind: 'tts', text: 'أ', tailPadSec: 30}}, 'SCENE_AUDIO_TAIL_RANGE', 'scenes[0].audio.tailPadSec'],
++    ['a voice with no licence of its own', {audio: {kind: 'tts', text: 'أ', voice: 'ar_JO-kareem-medium'}}, 'SCENE_AUDIO_VOICE_UNSUPPORTED', 'scenes[0].audio.voice'],
++  ];
++  for (const [label, scene, code, field] of cases) {
++    const tl = base({scenes: [{id: 's1', type: 'text', durationSec: 2, text: 'سطر', ...scene}]});
++    const res = validateTimeline(tl);
++    assert.equal(res.ok, false, `${label} should be refused`);
++    const hit = res.problems.find((p) => p.code === code);
++    assert.ok(hit, `${label}: expected ${code}, got ${res.problems.map((p) => p.code).join(',')}`);
++    assert.equal(hit.field, field, label);
++  }
++  const kareem = validateTimeline(base({scenes: [{id: 's1', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'أ', voice: 'ar_JO-kareem-medium'}}]}));
++  assert.match(kareem.problems.find((p) => p.code === 'SCENE_AUDIO_VOICE_UNSUPPORTED').message, /excluded because/, 'the refusal says why the voice is not offered');
++});
++
++test('audioRequest reads the real shape and ignores everything else', () => {
++  assert.equal(audioRequest({id: 's', audio: {kind: 'tts', text: '  مرحبا  '}}).text, 'مرحبا');
++  assert.equal(audioRequest({id: 's', audio: {kind: 'tts', text: 'x'}}).voiceId, 'ar_JO-clartts-medium');
++  assert.equal(audioRequest({id: 's', audio: {kind: 'tts', text: 'x', speed: 1.4}}).speed, 1.4);
++  assert.equal(audioRequest({id: 's'}), null);
++  assert.equal(audioRequest({id: 's', audio: {kind: 'tts', text: 'x', tailPadSec: 99}}).tailPadSec, AUDIO_LIMITS.tailPadSec.max);
++  assert.equal(audioRequest({id: 's', audio: {kind: 'something-else', text: 'x'}}), null);
++});
++
++test('prepareAudio writes the WAV, takes the scene length from the WAV header, and keeps the licence', async () => {
++  const tl = fakeTl();
++  const out = join(dir, 'task-1');
++  const prep = await prepareAudio({dir: out, timeline: tl, voices: FAKE_VOICES});
++  const wavPath = join(out, 'public', 'audio', 's2.wav');
++  assert.ok(existsSync(wavPath), 'the WAV is inside the task folder, where Remotion serves it from');
++  assert.equal(prep.publicDir, join(out, 'public'));
++  assert.equal(prep.audio.scenes.length, 1);
++  const s = prep.audio.scenes[0];
++  assert.equal(s.sceneId, 's2');
++  assert.equal(s.audioSec, 1, 'the length comes from the file');
++  assert.equal(s.finalSec, 1 + AUDIO_LIMITS.tailPadSec.default, 'plus the tail pad');
++  assert.equal(s.adjusted, true, 'the declared 2 s does not match, and the record says so');
++  assert.equal(s.licence, 'CC BY 4.0');
++  assert.match(s.attribution, /FakeSet/);
++  assert.ok(existsSync(join(out, 'public', 'audio', 's2.wav.licence.json')), 'the sidecar sits beside the audio');
++  const licences = JSON.parse(readFileSync(join(out, 'audio-licences.json'), 'utf8'));
++  assert.equal(licences.scenes[0].licenceUrl, 'https://creativecommons.org/licenses/by/4.0/');
++  assert.equal(licences.scenes[0].record.engineLicence, 'GPL-3.0-or-later');
++  assert.equal(licences.engine.licence, 'GPL-3.0-or-later');
++  assert.match(licences.attribution[0], /ClArTTS|FakeSet/);
++
++  // the prepared timeline follows the audio; the submitted one is untouched
++  assert.equal(prep.timeline.scenes[1].durationSec, s.finalSec);
++  assert.equal(prep.timeline.scenes[1].audio.src, 'audio/s2.wav');
++  assert.equal(prep.timeline.scenes[1].audio.durationSec, 1);
++  assert.equal(tl.scenes[1].durationSec, 2, 'the submitted timeline is not modified');
++  assert.equal(tl.scenes[1].audio.src, undefined);
++  assert.equal(timelineFrames(prep.timeline, 30), 90 + Math.round(s.finalSec * 30));
++});
++
++test('a timeline with no voice is left exactly as it was', async () => {
++  const tl = base({scenes: [{id: 's1', type: 'title', durationSec: 3, text: 'عنوان'}]});
++  const prep = await prepareAudio({dir: join(dir, 'task-none'), timeline: tl, voices: FAKE_VOICES});
++  assert.equal(prep.publicDir, null);
++  assert.equal(prep.audio, null);
++  assert.equal(prep.timeline, tl, 'no copy is made when there is nothing to voice');
++});
++
++test('a failing engine fails the scene by name and leaves no WAV behind', async () => {
++  const tl = base({scenes: [{id: 'boom', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'FAIL please', voice: fakeVoiceId}}]});
++  const out = join(dir, 'task-fail');
++  await assert.rejects(prepareAudio({dir: out, timeline: tl, voices: FAKE_VOICES}), (e) => {
++    assert.equal(e.code, 'AUDIO_FAILED');
++    assert.equal(e.sceneId, 'boom');
++    assert.match(e.message, /boom/);
++    assert.match(e.message, /could not be voiced/);
++    return true;
++  });
++  assert.equal(existsSync(join(out, 'public', 'audio', 'boom.wav')), false);
++});
++
++test('prepareRenderInputs writes props.json from the prepared timeline and leaves project.json alone', async () => {
++  const task = store.createTask({projectName: 'audio', timeline: fakeTl(), ratio: '9x16'});
++  const taskFolder = store.taskDir(task.id);
++  const prep = await prepareRenderInputs({task, prepare});
++  assert.equal(prep.ok, true);
++  const props = JSON.parse(readFileSync(prep.propsPath, 'utf8'));
++  assert.equal(props.timeline.scenes[1].audio.src, 'audio/s2.wav');
++  assert.equal(props.timeline.scenes[1].durationSec, 1 + AUDIO_LIMITS.tailPadSec.default);
++  assert.equal(prep.publicDir, join(taskFolder, 'public'));
++  assert.equal(prep.framesTotal, 90 + Math.round((1 + AUDIO_LIMITS.tailPadSec.default) * 30));
++  const submitted = JSON.parse(readFileSync(join(taskFolder, 'project.json'), 'utf8'));
++  assert.equal(submitted.timeline.scenes[1].audio.src, undefined, 'the submitted timeline stays as submitted');
++  assert.equal(submitted.timeline.scenes[1].durationSec, 2);
++});
++
++test('prepareRenderInputs refuses instead of rendering a silent scene', async () => {
++  const tl = base({scenes: [{id: 'x', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'FAIL', voice: fakeVoiceId}}]});
++  const task = store.createTask({projectName: 'audio-fail', timeline: tl, ratio: '9x16'});
++  const before = readFileSync(store.taskDir(task.id) + '/props.json', 'utf8');
++  const prep = await prepareRenderInputs({task, prepare});
++  assert.equal(prep.ok, false);
++  assert.equal(prep.error.code, 'AUDIO_FAILED');
++  assert.equal(prep.error.sceneId, 'x');
++  assert.equal(readFileSync(store.taskDir(task.id) + '/props.json', 'utf8'), before, 'props are not half-written');
++});
++
++test('buildRenderArgs adds the task public folder only when there is audio to serve', () => {
++  const plain = buildRenderArgs({propsPath: '/t/props.json', outPath: '/t/out.mp4', ratio: '9x16', publicDir: null});
++  assert.ok(!plain.some((a) => a.startsWith('--public-dir')), 'a silent render keeps the default public folder');
++  assert.ok(plain.includes('--codec=h264'));
++  assert.ok(plain.includes('--props=/t/props.json'));
++  const voiced = buildRenderArgs({propsPath: '/t/props.json', outPath: '/t/out.mp4', ratio: '1x1', publicDir: '/t/public'});
++  assert.ok(voiced.includes('--public-dir=/t/public'));
++  assert.ok(voiced.includes('Main-1x1'));
++});
++
++test('a real render of a voiced scene produces an MP4 with an audio stream', {timeout: 300000}, async () => {
++  const task = store.createTask({projectName: 'audio-render', timeline: fakeTl(), ratio: '9x16'});
++  const final = await renderTask({...task, state: 'running'}, {prepare});
++  assert.equal(final.state, 'done', JSON.stringify(final.error));
++  assert.ok(existsSync(final.outputPath));
++  assert.ok(final.bytes > 1000);
++  // the task records what the renderer did with the voice, and keeps the licence file
++  assert.equal(final.audio.scenes.length, 1);
++  assert.equal(final.audio.scenes[0].sceneId, 's2');
++  assert.equal(final.audio.scenes[0].licence, 'CC BY 4.0');
++  assert.ok(existsSync(final.audio.licencesPath));
++
++  let probe;
++  try {
++    const {stdout} = await execFileP('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', final.outputPath], {maxBuffer: 8 * 1024 * 1024});
++    probe = JSON.parse(stdout);
++  } catch (e) {
++    if (e?.code === 'ENOENT') {
++      console.error('[audio] ffprobe is not installed here; the audio stream is not verified in this run');
++      return;
++    }
++    throw e;
++  }
++  const audio = probe.streams.find((s) => s.codec_type === 'audio');
++  assert.ok(audio, `the MP4 has an audio stream (streams: ${probe.streams.map((s) => s.codec_type).join(',')})`);
++  const video = probe.streams.find((s) => s.codec_type === 'video');
++  assert.equal(video.width, 1080);
++  assert.equal(video.height, 1920);
++  const seconds = Number(probe.format.duration);
++  assert.ok(Math.abs(seconds - final.audio.scenes[0].finalSec - 3) < 1.5, `file is ${seconds}s, timeline is about ${3 + final.audio.scenes[0].finalSec}s`);
++  assert.ok(Number(audio.duration) > 3, 'the audio stream spans the whole file, not just the voiced scene');
++});
+diff --git a/tests/mcp.test.mjs b/tests/mcp.test.mjs
+index 413de26..99c5d1e 100644
+--- a/tests/mcp.test.mjs
++++ b/tests/mcp.test.mjs
+@@ -198,7 +198,7 @@ test('nodes_types reports what this build can execute, not what the plan wishes'
+   assert.equal(byId['text-on-scene'], 'tested');
+   assert.equal(byId['render-video'], 'tested');
+   assert.equal(byId['script-to-scenes'], 'planned');
+-  assert.equal(byId['tts-piper'], 'implemented', 'the Piper node is real code with tests, not a plan entry');
++  assert.equal(byId['tts-piper'], 'tested', 'the renderer now voices a scene and a render is probed for its audio stream');
+   assert.equal(r.summary.shipped, 16);
+   assert.match(r.summary.note, /registered/);
+ });
+diff --git a/tests/probe.test.mjs b/tests/probe.test.mjs
+index 62a476e..ca55878 100644
+--- a/tests/probe.test.mjs
++++ b/tests/probe.test.mjs
+@@ -1,7 +1,8 @@
+ // The finished file, measured and compared with the timeline. Pure functions: no ffprobe needed.
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+-import {parseProbe, checkProbe, toleranceFor, DIMENSIONS} from '../core/probe.mjs';
++import {parseProbe, checkProbe, expectedSeconds, toleranceFor, DIMENSIONS} from '../core/probe.mjs';
++import {timelineFrames} from '../core/audio.mjs';
+ 
+ const tl = {meta: {fps: 30}, scenes: [{id: 'a', type: 'title', durationSec: 3}, {id: 'b', type: 'text', durationSec: 4}]};
+ 
+@@ -41,9 +42,11 @@ test('duration, fps, dimensions and missing audio are each caught, with the numb
+   assert.ok(w.problems.some((p) => p.code === 'DIMENSIONS_MISMATCH'), 'a 9x16 file is not a 16x9 file');
+   const wrongFps = parseProbe({...ffprobe(), streams: [{codec_type: 'video', codec_name: 'h264', width: 1080, height: 1920, r_frame_rate: '25/1'}]});
+   assert.ok(checkProbe(wrongFps, {timeline: tl, ratio: '9x16'}).problems.some((p) => p.code === 'FPS_MISMATCH'));
+-  const voiceTl = {...tl, scenes: [...tl.scenes, {id: 'c', type: 'voice', durationSec: 2, audio: 'a.wav'}]};
++  // the real shape the renderer and the validator use: a scene carrying audio.kind === 'tts'
++  const voiceTl = {...tl, scenes: [...tl.scenes, {id: 'c', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'سطر يتكلم'}}]};
++  const audioReport = [{sceneId: 'c', audioSec: 1.9, finalSec: 2.25}];
+   const silent = parseProbe(ffprobe({audio: false}));
+-  assert.ok(checkProbe(silent, {timeline: voiceTl, ratio: '9x16'}).problems.some((p) => p.code === 'AUDIO_MISSING'), 'a voice timeline needs an audio stream');
++  assert.ok(checkProbe(silent, {timeline: voiceTl, ratio: '9x16', audio: audioReport}).problems.some((p) => p.code === 'AUDIO_MISSING'), 'a tts-piper scene needs an audio stream');
+   assert.equal(checkProbe(null, {timeline: tl, ratio: '9x16'}).problems[0].code, 'PROBE_MISSING');
+   assert.ok(checkProbe({}, {timeline: tl, ratio: '9x16'}).problems.some((p) => p.code === 'NO_VIDEO_STREAM'));
+ });
+@@ -54,3 +57,75 @@ test('the duration tolerance is 5% with a 1.5 s floor, and the four ratios have
+   assert.deepEqual(Object.keys(DIMENSIONS).sort(), ['16x9', '1x1', '4x5', '9x16']);
+   assert.deepEqual(DIMENSIONS['16x9'], {width: 1920, height: 1080});
+ });
++
++
++// ---- a timeline with a voice: the length of the file is not the length the timeline declared
++const voicedTl = {
++  meta: {fps: 30},
++  scenes: [
++    {id: 'a', type: 'title', durationSec: 3},
++    {id: 'b', type: 'text', durationSec: 2, text: 'سطر', audio: {kind: 'tts', text: 'جملة طويلة تتكلم'}},
++  ],
++};
++
++test('a real tts-piper scene without an audio stream is AUDIO_MISSING, whatever else matches', () => {
++  // the file is exactly as long as the declared timeline, so only the audio is wrong
++  const silent = parseProbe({...ffprobe(), format: {duration: '5.0', size: '1', format_name: 'mp4'}, streams: ffprobe({audio: false}).streams});
++  const v = checkProbe(silent, {timeline: voicedTl, ratio: '9x16', audio: [{sceneId: 'b', audioSec: 2, finalSec: 2.35}]});
++  assert.equal(v.ok, false);
++  const hit = v.problems.find((p) => p.code === 'AUDIO_MISSING');
++  assert.ok(hit, `expected AUDIO_MISSING, got ${v.problems.map((p) => p.code).join(',')}`);
++  assert.match(hit.message, /\bb\b/, 'the message names the scene that asks for speech');
++  assert.ok(!v.problems.some((p) => p.code === 'DURATION_MISMATCH'), 'nothing else is blamed');
++});
++
++test('a voiced timeline without the runner\'s audio lengths is refused, not guessed at', () => {
++  const v = checkProbe(parseProbe(ffprobe()), {timeline: voicedTl, ratio: '9x16'});
++  assert.equal(v.ok, false);
++  assert.ok(v.problems.some((p) => p.code === 'AUDIO_REPORT_MISSING'), v.problems.map((p) => p.code).join(','));
++});
++
++test('the expected length comes from the WAVs the runner measured, not from the declared durations', () => {
++  // declared: 3 + 2 = 5 s. The voice turned out 6.4 s, so the file should run 3 + 6.75 = 9.75 s.
++  const audio = [{sceneId: 'b', audioSec: 6.4, finalSec: 6.75}];
++  assert.equal(expectedSeconds({timeline: voicedTl, audio}).total, 9.75);
++  const good = parseProbe({...ffprobe(), format: {duration: '9.7', size: '1', format_name: 'mp4'},
++    streams: [
++      {codec_type: 'video', codec_name: 'h264', width: 1080, height: 1920, r_frame_rate: '30/1', nb_frames: '291', duration: '9.7'},
++      {codec_type: 'audio', codec_name: 'aac', channels: 1, sample_rate: '22050', duration: '9.7'},
++    ]});
++  const v = checkProbe(good, {timeline: voicedTl, ratio: '9x16', audio});
++  assert.equal(v.ok, true, JSON.stringify(v.problems));
++  // a file built on the declared 5 s is now the wrong file
++  const short = parseProbe({...ffprobe(), format: {duration: '5.0', size: '1', format_name: 'mp4'}});
++  const w = checkProbe(short, {timeline: voicedTl, ratio: '9x16', audio});
++  assert.ok(w.problems.some((p) => p.code === 'DURATION_MISMATCH'), w.problems.map((p) => p.code).join(','));
++});
++
++test('an audio stream that stops before the picture does is AUDIO_SHORT', () => {
++  const audio = [{sceneId: 'b', audioSec: 2, finalSec: 2.35}];
++  const cut = parseProbe({...ffprobe(), format: {duration: '5.0', size: '1', format_name: 'mp4'},
++    streams: [
++      {codec_type: 'video', codec_name: 'h264', width: 1080, height: 1920, r_frame_rate: '30/1', duration: '5.0'},
++      {codec_type: 'audio', codec_name: 'aac', channels: 1, sample_rate: '22050', duration: '2.3'},
++    ]});
++  const v = checkProbe(cut, {timeline: voicedTl, ratio: '9x16', audio});
++  assert.ok(v.problems.some((p) => p.code === 'AUDIO_SHORT'), v.problems.map((p) => p.code).join(','));
++});
++
++// ---- overlap and rounding: the renderer has no transitions, so the worst case is frame rounding
++test('scenes are sequential (no transitions), and frame rounding over 40 scenes stays inside the tolerance', () => {
++  // Every scene starts where the previous one ended: src/Main.tsx advances `from` by Math.round(sec*fps)
++  // and there is no transition or overlap field in the timeline. So the only way the file can differ from
++  // the declared total is rounding, and that is what this checks at the worst case the limits allow.
++  const scenes = Array.from({length: 40}, (_, i) => ({id: `s${i}`, type: 'text', durationSec: 0.51 + (i % 7) * 0.033, text: 'س'}));
++  const tl40 = {meta: {fps: 30}, scenes};
++  const declared = scenes.reduce((a, s) => a + s.durationSec, 0);
++  const rounded = timelineFrames(tl40, 30) / 30;
++  assert.ok(Math.abs(rounded - declared) <= 40 * (1 / 30) + 1e-9, `rounding drift ${(rounded - declared).toFixed(3)}s stays under half a frame per scene`);
++  assert.ok(Math.abs(rounded - declared) < toleranceFor(declared), 'and well inside the 5% / 1.5 s tolerance');
++  const probe = parseProbe({...ffprobe(), format: {duration: String(rounded), size: '1', format_name: 'mp4'},
++    streams: [{codec_type: 'video', codec_name: 'h264', width: 1080, height: 1920, r_frame_rate: '30/1', duration: String(rounded)}]});
++  const v = checkProbe(probe, {timeline: tl40, ratio: '9x16'});
++  assert.equal(v.ok, true, JSON.stringify(v.problems));
++});
+diff --git a/timelines/voice-ar.json b/timelines/voice-ar.json
+new file mode 100644
+index 0000000..6edb067
+--- /dev/null
++++ b/timelines/voice-ar.json
+@@ -0,0 +1,11 @@
++{
++  "meta": {"title": "صوت من Piper", "lang": "ar", "dir": "rtl", "fps": 30},
++  "theme": {"bg1": "#0b1020", "bg2": "#1b2a55", "accent": "#5eead4", "text": "#ffffff", "muted": "#b6c2e2"},
++  "scenes": [
++    {"id": "s1", "type": "title", "durationSec": 3, "kicker": "اختبار الصوت", "text": "صوت حقيقي داخل الفيديو"},
++    {"id": "s2", "type": "text", "durationSec": 3, "kicker": "الجملة", "text": "الجملة دي اتولّدت من نص",
++     "audio": {"kind": "tts", "text": "هذا اختبار حقيقي للصوت داخل الفيديو. الجملة وُلّدت بالكامل بواسطة Piper.", "voice": "ar_JO-clartts-medium", "speed": 1}},
++    {"id": "s3", "type": "outro", "durationSec": 3, "kicker": "النتيجة", "text": "صورة وصوت في ملف واحد",
++     "audio": {"kind": "tts", "text": "والنتيجة فيديو واحد فيه الصورة والصوت مع بعض.", "speed": 1}}
++  ]
++}
